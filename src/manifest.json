@@ -2,8 +2,8 @@
     "name" : "简记",
     "appid" : "__UNI__B9A211F",
     "description" : "只保存在本机的轻量记账应用",
-    "versionName" : "1.4.6",
-    "versionCode" : "146",
+    "versionName" : "1.5.0",
+    "versionCode" : "150",
     "transformPx" : false,
     "app-plus" : {
         "usingComponents" : true,
@@ -23,7 +23,11 @@
                 "minSdkVersion" : 23,
                 "targetSdkVersion" : 36,
                 "packagename" : "com.daidi.jianji",
-                "permissions" : [ "<uses-permission android:name=\"android.permission.VIBRATE\"/>" ]
+                "permissions" : [
+                    "<uses-permission android:name=\"android.permission.VIBRATE\"/>",
+                    "<uses-permission android:name=\"android.permission.INTERNET\"/>",
+                    "<uses-permission android:name=\"android.permission.REQUEST_INSTALL_PACKAGES\"/>"
+                ]
             },
             "icons" : {
                 "android" : {

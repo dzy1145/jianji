@@ -19,8 +19,8 @@
         "enablePullDownRefresh": false,
         "app-plus": {
           "bounce": "none",
-          "animationType": "fade-in",
-          "animationDuration": 180
+          "animationType": "slide-in-right",
+          "animationDuration": 200
         }
       }
     }
