@@ -69,13 +69,6 @@ function waitForAppRuntime(attempt = 0) {
   return new Promise((resolve) => setTimeout(resolve, 100)).then(() => waitForAppRuntime(attempt + 1))
 }
 
-function requireUni() {
-  if (typeof uni === 'undefined') {
-    throw new Error('uni runtime is unavailable')
-  }
-  return uni
-}
-
 function round2(value) {
   return Math.round(Number(value || 0) * 100) / 100
 }
@@ -134,7 +127,8 @@ function selectSql(sql) {
 }
 
 function readH5Bills() {
-  const value = requireUni().getStorageSync(H5_STORAGE_KEY)
+  // H5 生产构建按 API 名称收集依赖，必须直接引用 uni 的存储方法。
+  const value = uni.getStorageSync(H5_STORAGE_KEY)
   if (!Array.isArray(value)) return []
   return value.map((item) => {
     const bill = normalizeBill(item)
@@ -144,7 +138,7 @@ function readH5Bills() {
 }
 
 function writeH5Bills(list) {
-  requireUni().setStorageSync(H5_STORAGE_KEY, list)
+  uni.setStorageSync(H5_STORAGE_KEY, list)
 }
 
 function normalizeBill(item) {
@@ -216,7 +210,7 @@ export function initLedger() {
     }
 
     if (!isAppRuntime()) {
-      if (!Array.isArray(requireUni().getStorageSync(H5_STORAGE_KEY))) {
+      if (!Array.isArray(uni.getStorageSync(H5_STORAGE_KEY))) {
         writeH5Bills([])
       }
       return

@@ -45,9 +45,9 @@ export function currentVersion() {
     // 掉到下面的兜底分支
   }
   try {
-    return uni.getAppBaseInfo ? uni.getAppBaseInfo().appVersion || '1.5.0' : '1.5.0'
+    return uni.getAppBaseInfo ? uni.getAppBaseInfo().appVersion || '1.5.1' : '1.5.1'
   } catch (error) {
-    return '1.5.0'
+    return '1.5.1'
   }
 }
 

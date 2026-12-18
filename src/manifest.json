@@ -2,8 +2,8 @@
     "name" : "简记",
     "appid" : "__UNI__B9A211F",
     "description" : "只保存在本机的轻量记账应用",
-    "versionName" : "1.5.0",
-    "versionCode" : "150",
+    "versionName" : "1.5.1",
+    "versionCode" : "151",
     "transformPx" : false,
     "app-plus" : {
         "usingComponents" : true,

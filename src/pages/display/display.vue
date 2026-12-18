@@ -154,7 +154,7 @@
         <view v-if="rows.length" class="display-list">
           <view v-for="group in groupedRows" :key="group.date" class="display-group">
             <view class="group-heading">
-              <text class="group-date">{{ group.label }}</text>
+              <button class="group-date" :aria-label="group.date + ' 新增虚拟账单'" @click="openVirtualEditor(group.date)">{{ group.label }}</button>
               <text v-if="group.total > 0" class="group-total">-¥{{ group.total.toFixed(2) }}</text>
             </view>
 
@@ -246,7 +246,7 @@
       </view>
     </view>
 
-    <button class="add-button" @click="openVirtualEditor">＋ 新增虚拟账单</button>
+    <button class="add-button" @click="openVirtualEditor()">＋ 新增虚拟账单</button>
 
     <view
       v-if="virtualVisible"
@@ -849,13 +849,14 @@ function resetAllRatios() {
 
 /* ---------- 虚拟账单 ---------- */
 
-function openVirtualEditor() {
+function openVirtualEditor(date = '') {
   virtualForm.amount = ''
   virtualForm.category = 'food'
   virtualForm.note = ''
-  // 默认落在今天 + 当前时刻；历史月没有「今天」，落在 1 号
+  // 日期组入口预选当天，底部入口沿用原来的默认日期
   const now = new Date()
-  const day = currentMonth.value === today.value.slice(0, 7) ? now.getDate() : 1
+  const defaultDay = currentMonth.value === today.value.slice(0, 7) ? now.getDate() : 1
+  const day = date ? Number(date.slice(-2)) : defaultDay
   virtualPickerIndexes.value = [
     Math.min(day, virtualDayOptions.value.length) - 1,
     now.getHours(),
@@ -1494,7 +1495,10 @@ button.button-hover {
 }
 
 .group-date {
-  color: var(--text-soft);
+  padding: var(--sp-3) var(--sp-4);
+  margin: calc(-1 * var(--sp-3)) 0 calc(-1 * var(--sp-3)) calc(-1 * var(--sp-4));
+  line-height: 1.5;
+  color: var(--accent-deep);
   font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
 }

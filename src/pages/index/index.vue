@@ -178,64 +178,7 @@
         </view>
 
         <view v-if="categoryStats.length" class="distribution-panel">
-          <view
-            class="pie-chart-wrap"
-            :style="{ aspectRatio: `${pieChart.width} / ${pieChart.height}` }"
-          >
-            <!-- 手势挂在 canvas 上，并且 touchmove 用 .prevent：
-                 uni 只对带 .prevent 的监听器注册成「非被动」，手写
-                 event.preventDefault() 在被动监听器里是空调用——这就是
-                 「旋转的时候页面还能上下拖」一直修不掉的原因。
-                 图例行在 canvas 之上、不在这条链上，所以在那儿上下滑仍然滚页面 -->
-            <canvas
-              class="pie-chart-svg"
-              canvas-id="pieCanvas"
-              id="pieCanvas"
-            ></canvas>
-
-            <!-- 手势命中层：只盖住圆盘，卡片其余地方（含图例行之间）照常原生滚动。
-                 挂在 canvas 上的话，canvas 是 inset:0 铺满整张卡片的，整张卡片
-                 的竖滑都会被掐掉 -->
-            <view
-              class="pie-hit"
-              :style="pieChart.hit"
-              @touchstart="onPieTouchStart"
-              @touchmove.prevent="onPieTouchMove"
-              @touchend="onPieTouchEnd"
-              @touchcancel="onPieTouchEnd"
-            ></view>
-
-            <!-- 右侧「虚拟信息圆」：不是实体环，只有 ±30° 窗口里的三张卡可见。
-                 三张卡共享同一个旋转角，所以拖动右侧也能转左侧的饼 -->
-            <view
-              v-for="item in pieChart.slices"
-              v-show="item.cardVisible"
-              :key="`card-${item.key}`"
-              class="pie-legend-row"
-              :class="{ 'is-minor': !item.major, 'is-selected': item.selected }"
-              :style="{
-                top: `${item.cardTop}%`,
-                left: `${item.cardLeft}%`,
-                opacity: item.cardOpacity,
-                filter: `blur(${item.cardBlur}px)`,
-                transform: `translateY(-50%) scale(${item.cardScale})`
-              }"
-            >
-              <view class="pie-legend-dot" :style="{ backgroundColor: item.color }"></view>
-              <text class="pie-label-name">{{ item.emoji }} {{ item.name }}</text>
-              <text v-if="item.cardT < 0.35" class="pie-card-meta">{{ item.percent }}%</text>
-            </view>
-
-            <!-- 卡片区的拖动层：和饼共享同一套手势，拖右边也能转左边的饼。
-                 放在卡片之后 = 画在上面，保证这片区域的手势不会漏给下面的卡片 -->
-            <view
-              class="pie-card-zone"
-              @touchstart="onPieTouchStart"
-              @touchmove.prevent="onPieTouchMove"
-              @touchend="onPieTouchEnd"
-              @touchcancel="onPieTouchEnd"
-            ></view>
-          </view>
+          <PieTurntable ref="turntable" :stats="categoryStats" />
         </view>
 
         <view v-else class="empty-panel">
@@ -602,7 +545,7 @@
                 :class="{ active: exportConfig[item.key] }"
                 @click="toggleExportValue(item.key)"
               >
-                {{ item.label }}
+                <text class="pill-label">{{ item.label }}</text>
               </button>
             </view>
           </view>
@@ -643,17 +586,17 @@
             <text class="form-label">汇总内容</text>
             <view class="pill-list">
               <button class="config-pill" :class="{ active: exportConfig.emoji }" @click="toggleExportValue('emoji')">
-                分类 Emoji
+                <text class="pill-label">分类 Emoji</text>
               </button>
               <button class="config-pill" :class="{ active: exportConfig.summary }" @click="toggleExportValue('summary')">
-                标题与总额
+                <text class="pill-label">标题与总额</text>
               </button>
               <button
                 class="config-pill"
                 :class="{ active: exportConfig.categoryStats }"
                 @click="toggleExportValue('categoryStats')"
               >
-                分类占比
+                <text class="pill-label">分类占比</text>
               </button>
             </view>
           </view>
@@ -841,7 +784,8 @@
 </template>
 
 <script setup>
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref } from 'vue'
+import PieTurntable from '../../components/PieTurntable/PieTurntable.vue'
 import { onReady, onShow } from '@dcloudio/uni-app'
 import {
   CATEGORIES,
@@ -1111,225 +1055,7 @@ const allSelected = computed(
   () => visibleBills.value.length > 0 && selectedIds.value.length === visibleBills.value.length
 )
 
-// ===== 饼图：一块真的躺在卡片上的 3D 圆盘 =====
-
-// 视角压扁系数：1 是正上方看下来的正圆，0 是侧面看到的一条线。
-// 饼是「摊在桌面上」的，压得越扁越像躺着的圆盘
-const PIE_FLATTEN = 0.5
-// 柱体厚度（屏幕像素）。薄了像描边，厚了就是一块蛋糕
-const PIE_THICKNESS = 14
-// 裂缝是「锯口」，按屏幕像素算，不是按角度：同一个锯口，细扇区被吃掉的
-// 比例更大，所以角度缝隙必须换算，否则 3% 的小块会被削掉三成。
-// 1.2–2.4px 是装了十来个分类之后还能看成一个整饼的上限：再宽，五六个细块
-// 挨在一起时，每块的侧壁和剖面会在下沿排成一排手指
-const PIE_KERF_MIN = 1.2
-const PIE_KERF_MAX = 2.4
-// 接地阴影的错位量（屏幕像素）
-const PIE_CONTACT = 6
-// 选中块沿径向外移 + 抬起（抬起是屏幕上移，露出剖面和底面）
-// 弹出效果**不再整块平移**：平移会把扇区顶点移离圆心，圆心附近必然留下一条
-// 没有任何面的带子（露出一条白口子，怎么补槽都会在某个半径上露出来）。
-// 现在只用半径放大（1.34R vs 0.68R）+ 抬起来做弹出：顶点留在圆心，饼面完整。
-const PIE_POP = 0
-const PIE_LIFT = 7
-// 备注：曾有一个 PIE_TILT（每块 0~3.5px 的纵向错位，模仿「不是一整板切的」），
-// 但那个错位直接让外缘变成锯齿。现在非选中块严格共面，只有弹出块抬高。
-// 半径 92 / 圆心 73 / 非选中 0.68R / 选中 1.34R / 外移 12
-// 这两条边是被联立钉死的：
-//   左边缘 = 73 - 0.68*92 = 10.4（原来 13.2）
-//   选中块右边缘 = 73 + 1.34*92 + 12 = 208.3（原来 209.2）
-// 圆心能往左挪多少，完全由「非选中缩多小」决定——idle + focus 的和被
-// 两条边的距离固定住（约 2.02），idle 越小圆心越靠左，选中块也随之越长。
-// 试过 idle 0.55 / focus 1.47，圆心能挪到 62，但选中那块会变成一根长条
-const PIE_RADIUS = 92
-const PIE_CX = 73
-// 10% 以上的算大块，转到 3 点方向时块面上写字；太小的块塞不下字，只在图例里给数
-const PIE_MAJOR_MIN = 10
-// —— 右侧「虚拟信息圆」——
-// 不是实体环：只有三张卡片绕 O2 转，共享同一个旋转角。
-// O2 在 (PIE_CARD_CX, cy)，卡片按椭圆排（纵向半径更大，因为 2.5D 是压扁的平面）
-const PIE_CARD_CX = 270
-const PIE_CARD_RX = 58
-const PIE_CARD_RY = 74
-// 9 点钟方向的可见窗口半宽。规格写 ±30°（约 3 张），但那要求各分类角度比较均匀；
-// 实际数据里一个 27.5% 的分类就占 99°，它两边的分类隔了近 100°，窗口再宽也挤不进 3 张。
-// 这里放到 ±55°：保证「正中那张 + 尽量多带一两张」，边界那张已经很淡
-const PIE_CARD_WINDOW = 55
-// 三档样式：正中 / 边缘，中间用 t = |Δ|/W 线性插值
-// 边缘那张原来缩到 0.84：字号一起被缩掉两成，于是「只有正中一张变大」。
-// 收到 0.92——缩距还在（读得出远近），但文字不再是明显小一号
-const PIE_CARD_SCALE_FOCUS = 1.16
-const PIE_CARD_SCALE_EDGE = 0.92
-const PIE_CARD_OPACITY_FOCUS = 1
-const PIE_CARD_OPACITY_EDGE = 0.34
-// 正中那张向左探（压住弹出的饼块），边缘那张往右缩
-const PIE_CARD_SHIFT_FOCUS = -12
-const PIE_CARD_SHIFT_EDGE = 14
-const PIE_CARD_BLUR_EDGE = 1.1
-// 卡片左边缘的落点：整列卡片是「左边对齐到圆上的点」，不是居中对齐——
-// 分类名长度不一，居中对齐会让长名字顶出画布
-// 选中块右侧「占比 / 金额」的字号（直接是画布像素，不乘 scale，方便调）
-const PIE_LABEL_SIZE = 30
-const PIE_LABEL_SIZE_SUB = 25
-
-// 稳定的伪随机（同一个 index 永远得到同一个数），用来做「不均匀」：
-// 每块的裂缝宽度、抬起高度都不一样，但每次重绘不能抖
-function pieJitter(index, salt = 0) {
-  const value = Math.sin((index + 1) * 12.9898 + salt * 78.233) * 43758.5453
-  return value - Math.floor(value)
-}
-
-// 饼图整体旋转角度（度）。手指拖它，松手吸附到最近的块心
-const pieRotation = ref(0)
-
-// 把一个旋转角度算成一组扇区。吸附时也要用同一套几何，所以单独拆出来，
-// 得能接受「还没提交到响应式」的角度
-function buildPieSlices(rotation) {
-  let cursor = -90
-  return categoryStats.value.map((item) => {
-    const percent = Number(item.percent) || 0
-    const sweep = Math.max(0, Math.min(360, percent * 3.6))
-    // cursor 一直累加「未旋转」的基准角，rotation 只加到起点上。
-    // 之前把 rotation 从累加里减掉，后面的扇区起点全错位、挤成一团
-    const startAngle = cursor + rotation
-    cursor += sweep
-    const midAngle = startAngle + sweep / 2
-    // 归一到 (-180, 180]：0° 就是 3 点方向，也就是「选中位」
-    const normalized = ((((midAngle + 180) % 360) + 360) % 360) - 180
-    return {
-      ...item,
-      percent,
-      sweep,
-      startAngle,
-      endAngle: startAngle + sweep,
-      midAngle,
-      normalized,
-      major: percent >= PIE_MAJOR_MIN,
-      selected: false,
-      legendPercent: 50,
-      legendOpacity: 0
-    }
-  })
-}
-
-const pieChart = computed(() => {
-  const width = 360
-  const slices = buildPieSlices(pieRotation.value)
-  const height = Math.max(172, Math.min(210, slices.length * 15 + 44))
-  const count = slices.length || 1
-
-  // 3 点方向（0°）压在哪块上，那块就是选中项。
-  // anchorFrac 是 0° 在这块里的位置（0 = 起点，1 = 终点），图例靠它连续滚动
-  let anchorIndex = -1
-  let anchorFrac = 0.5
-  for (let index = 0; index < slices.length; index += 1) {
-    const slice = slices[index]
-    if (slice.sweep <= 0) continue
-    const into = (((-slice.startAngle) % 360) + 360) % 360
-    if (into <= slice.sweep) {
-      anchorIndex = index
-      anchorFrac = Math.min(1, into / slice.sweep)
-      break
-    }
-  }
-  // 正卡在两条裂缝之间：没有块真的盖住 0°，取离得最近的那块当锚，
-  // 别让整列在拖动过程中跳一格
-  if (anchorIndex < 0) {
-    anchorIndex = 0
-    slices.forEach((slice, index) => {
-      if (Math.abs(slice.normalized) < Math.abs(slices[anchorIndex].normalized)) anchorIndex = index
-    })
-    anchorFrac = 0.5
-  }
-
-  // —— 右侧信息卡：绕虚拟圆心 O2 摆放 ——
-  // 卡片**按序号均分 360°**，不按占比分的角度：饼上一个 27.5% 的分类占 99°，
-  // 按占比摆的话它旁边一块紧贴、小分类旁边空一大段，卡片就一会挤一会散。
-  // 但「谁在窗口里」仍然由饼决定：锚点（3 点钟那块）的连续序号 = anchorIndex + anchorFrac，
-  // 其余卡片按与锚点的序号差 × (360/n) 排开——于是饼转、卡片反向转，且永远等距。
-  // 全部重算绝对值（不做增量累加），否则拖动时会一路漂移。
-  const centerY = (height - PIE_THICKNESS) / 2
-  const slotStep = 360 / count
-  // 锚点用的「0° 落在这一块的什么位置」是 anchorFrac（0=起点，1=终点）。
-  // 但卡片要对齐的是**这一块的正中**，所以序号的连续坐标是 index + 0.5。
-  // 少了这个 0.5，锚点那块自己的卡会落在 −0.5 槽（半个步长），
-  // 结果就是「吸附点落在两个分类中间、正中那张是空的」。
-  const anchorPos = anchorIndex + anchorFrac
-  slices.forEach((slice, index) => {
-    slice.selected = index === anchorIndex
-
-    // 与锚点的序号差（按「块中心」计），绕回到 [-n/2, n/2]
-    let slot = index + 0.5 - anchorPos
-    slot = ((slot % count) + count) % count
-    if (slot > count / 2) slot -= count
-
-    // —— 齿轮啮合：两个圆**反向**转 ——
-    // 卡片角 = 180° − 序号差 × 步长。锚点差为 0 → 180°（O2 的 9 点钟），
-    // 与饼上 3 点钟那块是同一个分类；拖动时饼角增大、卡片角减小，方向相反。
-    const cardAngle = 180 - slot * slotStep
-    const distance = Math.abs(slot * slotStep)
-    slice.cardVisible = distance <= PIE_CARD_WINDOW
-    slice.cardT = Math.min(1, distance / PIE_CARD_WINDOW)
-
-    // 圆上的点（椭圆：横向 RX、纵向 RY，模拟压扁的平面）
-    const radians = (cardAngle * Math.PI) / 180
-    const onCircleX = PIE_CARD_CX + Math.cos(radians) * PIE_CARD_RX
-    const onCircleY = centerY + Math.sin(radians) * PIE_CARD_RY
-    // 中间那张再向左探一点，压住弹出的饼块 → 咬合
-    const shift =
-      PIE_CARD_SHIFT_FOCUS + (PIE_CARD_SHIFT_EDGE - PIE_CARD_SHIFT_FOCUS) * slice.cardT
-
-    slice.cardLeft = ((onCircleX + shift - PIE_CARD_SHIFT_FOCUS) / width) * 100
-    slice.cardTop = (onCircleY / height) * 100
-    slice.cardScale = PIE_CARD_SCALE_FOCUS + (PIE_CARD_SCALE_EDGE - PIE_CARD_SCALE_FOCUS) * slice.cardT
-    slice.cardOpacity = PIE_CARD_OPACITY_FOCUS + (PIE_CARD_OPACITY_EDGE - PIE_CARD_OPACITY_FOCUS) * slice.cardT
-    slice.cardBlur = PIE_CARD_BLUR_EDGE * slice.cardT
-    // 文字一律水平：只有**位置**跟着圆弧转，卡片本身不倾斜。
-    // 之前按切线倾斜过，转起来整列字跟着歪，读起来很乱。
-  })
-
-  return {
-    width,
-    height,
-    cx: PIE_CX,
-    cy: (height - PIE_THICKNESS) / 2,
-    radius: PIE_RADIUS,
-    depth: PIE_THICKNESS,
-    // 手势命中层只盖住圆盘本身（外弹和抬起都算上）。canvas 是铺满整张卡片的，
-    // 手势挂在它身上的话，图例行之间的空隙也全成了滚动死区——整张卡片竖滑不动
-    hit: {
-      left: `${((PIE_CX - PIE_RADIUS - 2) / width) * 100}%`,
-      top: `${(((height - PIE_THICKNESS) / 2 - PIE_RADIUS * PIE_FLATTEN - PIE_LIFT - 2) / height) * 100}%`,
-      width: `${((PIE_RADIUS * 2 + PIE_POP + 4) / width) * 100}%`,
-      height: `${((PIE_RADIUS * PIE_FLATTEN * 2 + PIE_THICKNESS + PIE_LIFT + 4) / height) * 100}%`
-    },
-    slices
-  }
-})
-
-// 数据一变（翻月 / 记账），把最大的那块转到 3 点方向的选中位
-watch(
-  () => categoryStats.value.map((item) => `${item.key}:${item.percent}`).join('|'),
-  () => {
-    const stats = categoryStats.value
-    if (!stats.length) return
-    let cursor = -90
-    let bestStart = -90
-    let bestSweep = 0
-    let bestPercent = -1
-    stats.forEach((item) => {
-      const sweep = Math.max(0, Math.min(360, (Number(item.percent) || 0) * 3.6))
-      if ((Number(item.percent) || 0) > bestPercent) {
-        bestPercent = Number(item.percent) || 0
-        bestStart = cursor
-        bestSweep = sweep
-      }
-      cursor += sweep
-    })
-    pieRotation.value = -(bestStart + bestSweep / 2)
-  },
-  { immediate: true }
-)
+const turntable = ref(null)
 
 // 只收支出（收入没有具体日期，进不了日期分组）；小计跟统计同口径，私人账目也算进去。
 const groupedBills = computed(() => {
@@ -1624,7 +1350,6 @@ async function loadData() {
     // 重载（含翻月）时连多选状态一起收掉，否则屏幕上留着「已选 0 笔」的批量栏要点取消
     selectionMode.value = false
     loadError.value = false
-    pieNeedReveal = true
     scheduleChartRender()
   } catch (error) {
     // 数据库没就绪 / 查询失败时别只留一个空账本，给出错误态和重试入口
@@ -1636,341 +1361,6 @@ async function loadData() {
 
 let chartRenderTimer = null
 let monthSlideTimer = null
-
-/* ---------- 饼图：手指按着就跟手转，松手带惯性吸附 ---------- */
-
-// 1px 横移 = 1.05°：滑 35px 就过一格（10 类时一格约 36°），
-// 三下就是一圈。之前 0.62 太钝，转一格要拉 58px，手上要挪一大截
-const PIE_DEG_PER_PX = 1.05
-
-// App 端触摸事件的 clientX/clientY 本来就是 CSS 像素，和布局、
-// boundingClientRect 同单位——不需要换算。之前乘过 1/dpr，
-// 结果整条手势慢了 3.24 倍（滑 60px 才转 19°），是错的
-const PIE_TOUCH_SCALE = 1
-
-let pieDragStartX = 0
-let pieDragStartY = 0
-let pieDragStartRotation = 0
-let pieDragPrevX = 0
-let pieDragPrevTime = 0
-let pieDragVelocity = 0
-// 拖动中先把角度写在这里，由 rAF 一帧提交一次；每个 touchmove 都写
-// pieRotation.value 会让图例那十行跟着重渲染
-let piePendingRotation = 0
-
-// —— 选中块的「由小变大」弹簧 ——
-// 每块一个 0.95 / 1.06 的半径比例，被选中时不是瞬间跳过去，而是带过冲再回弹。
-// 刚度 140 / 阻尼 10 → ω≈11.8 rad/s、ζ≈0.42：冲过头 23% 再弹回来，
-// 全程约 600ms。之前是 320/22（ζ≈0.61、350ms），太快，弹不出来
-// 刚度 110 / 阻尼 9 → ω≈10.5 rad/s、ζ≈0.43：过冲 22%，全程约 660ms。
-// 半径差必须给够（0.90 → 1.10，位移 0.20R）——过冲量是位移的 22%，
-// 位移只有 0.11R 时那点过冲只有 2px，看不出来
-const PIE_SCALE_IDLE = 0.68
-const PIE_SCALE_FOCUS = 1.34
-const PIE_SCALE_STIFFNESS = 110
-const PIE_SCALE_DAMPING = 9
-const pieScales = {}
-let pieScaleRaf = 0
-let pieScaleTime = 0
-
-function pieScaleFor(key, selected) {
-  const target = selected ? PIE_SCALE_FOCUS : PIE_SCALE_IDLE
-  let entry = pieScales[key]
-  if (!entry) {
-    // 第一次见到这个分类时直接落在目标值，不播动画（否则进页面整圈会抖一下）
-    entry = pieScales[key] = { value: target, velocity: 0, target }
-    return entry.value
-  }
-  entry.target = target
-  // 关了动效就直接落到目标值，否则弹簧循环不会启动，那块会永远停在 0.95
-  if (prefersReducedMotion) {
-    entry.value = target
-    entry.velocity = 0
-  }
-  return entry.value
-}
-
-function stepPieScales() {
-  const now = Date.now()
-  const dt = Math.min(0.032, Math.max(0.001, (now - pieScaleTime) / 1000))
-  pieScaleTime = now
-  let moving = false
-  Object.keys(pieScales).forEach((key) => {
-    const entry = pieScales[key]
-    // 弹簧：加速度 = 刚度 × 位移，减去阻尼 × 速度
-    entry.velocity +=
-      ((entry.target - entry.value) * PIE_SCALE_STIFFNESS - entry.velocity * PIE_SCALE_DAMPING) * dt
-    entry.value += entry.velocity * dt
-    if (Math.abs(entry.target - entry.value) < 0.0006 && Math.abs(entry.velocity) < 0.02) {
-      entry.value = entry.target
-      entry.velocity = 0
-    } else {
-      moving = true
-    }
-  })
-  if (pieRectCache) drawPieCanvas(pieRectCache)
-  if (moving) {
-    pieScaleRaf = rafFn(stepPieScales)
-  } else {
-    pieScaleRaf = 0
-  }
-}
-
-function startPieScaleLoop() {
-  if (pieScaleRaf) return
-  if (prefersReducedMotion) return
-  pieScaleTime = Date.now()
-  pieScaleRaf = rafFn(stepPieScales)
-}
-
-// —— 转得快时被甩出去（离心） ——
-// 速度单位是「度/毫秒」，1.2 大约是正常一次快拨。pieSpinOut 是 0..1 的强度，
-// 平滑跟过去而不是直接用它：松手速度归零时，饼要自己收回来，不能啪一下弹回
-const PIE_SPIN_POP = 7
-let pieSpinOut = 0
-let pieSpinTarget = 0
-let pieSpinRaf = 0
-
-function setPieSpin(speed) {
-  pieSpinTarget = Math.min(1, Math.abs(speed) / 1.2)
-  if (pieSpinRaf || prefersReducedMotion) return
-  const step = () => {
-    pieSpinOut += (pieSpinTarget - pieSpinOut) * 0.22
-    pieSpinTarget *= 0.86
-    if (pieRectCache) drawPieCanvas(pieRectCache)
-    if (pieSpinOut > 0.004 || pieSpinTarget > 0.004) {
-      pieSpinRaf = rafFn(step)
-    } else {
-      pieSpinOut = 0
-      pieSpinTarget = 0
-      pieSpinRaf = 0
-      if (pieRectCache) drawPieCanvas(pieRectCache)
-    }
-  }
-  pieSpinRaf = rafFn(step)
-}
-let pieDragging = false
-let pieDragLocked = false
-let pieFrameRaf = 0
-let pieSnapRaf = 0
-// 按在饼图上哪个位置决定了「往哪边拖算正转」：手按在下半圈时把饼往左推，
-// 饼该跟着手逆着表针走；按在上半圈则反过来。之前一律「右拖=顺时针」，
-// 于是按着下半部往左拖，饼反向转
-let pieGrabSign = 1
-let pieGrabOffsetX = 0
-let pieGrabOffsetY = 0
-
-function cancelPieSnap() {
-  if (!pieSnapRaf) return
-  cafFn(pieSnapRaf)
-  pieSnapRaf = 0
-}
-
-// 拖拽期间一帧最多画一次。这里**不能** debounce——之前是 80ms 的 setTimeout，
-// 手指一直在动就一直重置，等于中途中一张都不画，松手才蹦一下，所以根本不跟手。
-// 另外也别在这里重新量画布：createSelectorQuery 是异步往返，量回来的尺寸
-// 还是上一帧的。拖动时直接用上次量到的包围盒
-function schedulePieFrame() {
-  if (pieFrameRaf) return
-  pieFrameRaf = rafFn(() => {
-    pieFrameRaf = 0
-    if (piePendingRotation !== pieRotation.value) pieRotation.value = piePendingRotation
-    if (pieRectCache) drawPieCanvas(pieRectCache)
-  })
-}
-
-function onPieTouchStart(event) {
-  const touch = event.touches && event.touches[0]
-  if (!touch) return
-  // 第二根手指按下会再触发一次 touchstart，把第一根手指的当前位置当成新起点，
-  // 饼会「跳」一下。正在拖就忽略后续按下
-  if (pieDragging) return
-  cancelPieSnap()
-  const startX = touch.clientX * PIE_TOUCH_SCALE
-  const startY = touch.clientY * PIE_TOUCH_SCALE
-  pieDragStartX = startX
-  pieDragStartY = startY
-  pieDragPrevX = startX
-  pieDragPrevTime = Date.now()
-  pieDragStartRotation = pieRotation.value
-  piePendingRotation = pieRotation.value
-  pieDragVelocity = 0
-  pieDragging = true
-  pieDragLocked = false
-  pieGrabSign = 0
-  pieGrabOffsetX = 0
-  pieGrabOffsetY = 0
-  uni
-    .createSelectorQuery()
-    .select('#pieCanvas')
-    .boundingClientRect((rect) => {
-      if (!rect || !rect.width) return
-      pieRectCache = rect
-      const chart = pieChart.value
-      pieGrabOffsetX = startX - (rect.left + chart.cx * (rect.width / chart.width))
-      pieGrabOffsetY = startY - (rect.top + chart.cy * (rect.height / chart.height))
-      // 已经锁定就不要再改符号了：同一段 dx 中途换向会让饼「跟一下就翻脸」
-      if (pieDragLocked) return
-      // 左右两侧（|x| 远大于 |y|）时横向拖动的含义是明确的，不用翻符号
-      pieGrabSign = Math.abs(pieGrabOffsetY) > Math.abs(pieGrabOffsetX) * 0.45 ? (pieGrabOffsetY > 0 ? -1 : 1) : 1
-    })
-    .exec()
-}
-
-function onPieTouchMove(event) {
-  const touch = event.touches && event.touches[0]
-  if (!touch || !pieDragging) return
-  const pointerX = touch.clientX * PIE_TOUCH_SCALE
-  const pointerY = touch.clientY * PIE_TOUCH_SCALE
-  const dx = pointerX - pieDragStartX
-  const dy = pointerY - pieDragStartY
-  // 方向锁定：先动够 8px 再判定，且锥形只留水平方向 ±35°
-  if (!pieDragLocked) {
-    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
-    if (Math.abs(dy) > Math.abs(dx) * 0.7) {
-      // 竖直方向：这一手不是转饼。命中层上挂了 .prevent（事件进来之前就
-      // preventDefault 了），所以这里放不放弃都滚不了页面——真正让页面能滚的
-      // 是「手势区只覆盖圆盘」，见模板里的 .pie-hit
-      pieDragging = false
-      return
-    }
-    // 符号要等异步量的包围盒回来才算得出来。没回来之前先不锁，
-    // 否则先用默认方向转一段、回调一到立刻换向
-    if (pieGrabSign === 0) return
-    pieDragLocked = true
-  }
-  const now = Date.now()
-  const elapsed = Math.max(1, now - pieDragPrevTime)
-  // 只用最近一段的位移算速度，抬手时拿它推惯性
-  pieDragVelocity = ((pointerX - pieDragPrevX) / elapsed) * PIE_DEG_PER_PX * pieGrabSign
-  pieDragPrevX = pointerX
-  pieDragPrevTime = now
-  setPieSpin(pieDragVelocity)
-  piePendingRotation = pieDragStartRotation + dx * PIE_DEG_PER_PX * pieGrabSign
-  schedulePieFrame()
-}
-
-function onPieTouchEnd(event) {
-  if (!pieDragging) return
-  const locked = pieDragLocked
-  pieDragging = false
-  pieDragLocked = false
-  if (!locked) {
-    // 没锁定 = 手指没怎么移动 = 点击：把点到的那块转到 3 点方向
-    rotateSliceToFocus(event)
-    return
-  }
-  // 把最后一帧还没提交的角度补上，否则吸附会从上一帧的位置起算
-  if (pieFrameRaf) {
-    cafFn(pieFrameRaf)
-    pieFrameRaf = 0
-  }
-  pieRotation.value = piePendingRotation
-  // 抬手前如果手指停住过，旧速度不该继续生效，否则松手还会甩出去一段
-  const idle = Date.now() - pieDragPrevTime
-  const velocity = idle > 80 ? 0 : pieDragVelocity
-  glidePie(pieRotation.value, velocity)
-}
-
-// 松手后的滑行：速度按指数衰减，一直转到快停了才吸附。
-// 以前是「按速度外推 90ms 取个终点再直接吸附」，等于松手就定住，
-// 感觉像被粘住——真正的惯性要能看到它自己滑过去、越滑越慢，最后咔一声归位
-function glidePie(from, velocity) {
-  cancelPieSnap()
-  if (prefersReducedMotion || Math.abs(velocity) < 0.08) {
-    animatePieTo(snapPieRotation(from))
-    return
-  }
-  let rotation = from
-  let speed = velocity
-  let last = Date.now()
-  const tick = () => {
-    const now = Date.now()
-    const dt = Math.max(1, Math.min(40, now - last))
-    last = now
-    speed *= Math.exp(-dt / 300)
-    rotation += speed * dt
-    pieRotation.value = rotation
-    setPieSpin(speed)
-    if (pieRectCache) drawPieCanvas(pieRectCache)
-    if (Math.abs(speed) > 0.035) {
-      pieSnapRaf = rafFn(tick)
-    } else {
-      pieSnapRaf = 0
-      animatePieTo(snapPieRotation(rotation))
-    }
-  }
-  tick()
-}
-
-// 点某块 → 把它转到 3 点方向。命中判定要在「压扁后的圆盘坐标系」里算：
-// 屏幕 y 除以 PIE_FLATTEN 才是圆盘上真正的角度，否则点在椭圆上下两端会判错块
-function rotateSliceToFocus(event) {
-  // touchend 在 uni 的合成事件里不一定带 changedTouches，退回到按下时记的位置
-  const touch =
-    (event && event.changedTouches && event.changedTouches[0]) ||
-    (event && event.touches && event.touches[0]) ||
-    null
-  const pointerX = touch ? touch.clientX * PIE_TOUCH_SCALE : pieDragStartX
-  const pointerY = touch ? touch.clientY * PIE_TOUCH_SCALE : pieDragStartY
-  const rect = pieRectCache
-  if (!rect || !rect.width) return
-  const chart = pieChart.value
-  const centerX = rect.left + chart.cx * (rect.width / chart.width)
-  const centerY = rect.top + chart.cy * (rect.height / chart.height)
-  const offsetX = pointerX - centerX
-  const offsetY = (pointerY - centerY) / PIE_FLATTEN
-  const distance = Math.hypot(offsetX, offsetY)
-  const radius = chart.radius * (rect.width / chart.width)
-  // 圆心附近方向没有意义，圆外是卡片空白，都不响
-  if (distance < radius * 0.16 || distance > radius * 1.06) return
-  const angle = (Math.atan2(offsetY, offsetX) * 180) / Math.PI
-  let best = null
-  let bestDelta = Infinity
-  chart.slices.forEach((slice) => {
-    const delta = ((((angle - slice.midAngle + 180) % 360) + 360) % 360) - 180
-    if (Math.abs(delta) > slice.sweep / 2) return
-    if (Math.abs(delta) < bestDelta) {
-      bestDelta = Math.abs(delta)
-      best = slice
-    }
-  })
-  if (!best) return
-  animatePieTo(pieRotation.value - best.normalized)
-}
-
-// 把任意角度对齐到「某块的正中刚好落在 3 点方向」
-function snapPieRotation(rotation) {
-  const slices = buildPieSlices(rotation)
-  if (!slices.length) return rotation
-  let best = slices[0]
-  slices.forEach((slice) => {
-    if (Math.abs(slice.normalized) < Math.abs(best.normalized)) best = slice
-  })
-  return rotation - best.normalized
-}
-
-// 吸附不能瞬移：一帧跳过去，视觉上那块是「闪」到正中的。补一段 200-400ms 的收尾
-function animatePieTo(target) {
-  cancelPieSnap()
-  const from = pieRotation.value
-  const delta = target - from
-  if (prefersReducedMotion || Math.abs(delta) < 0.05) {
-    pieRotation.value = target
-    schedulePieFrame()
-    return
-  }
-  const duration = Math.min(420, 190 + Math.abs(delta) * 1.1)
-  const startedAt = Date.now()
-  const tick = () => {
-    const progress = Math.min(1, (Date.now() - startedAt) / duration)
-    const eased = 1 - Math.pow(1 - progress, 3)
-    pieRotation.value = from + delta * eased
-    if (pieRectCache) drawPieCanvas(pieRectCache)
-    pieSnapRaf = progress < 1 ? rafFn(tick) : 0
-  }
-  tick()
-}
 
 /* ---------- 折线图：按在哪个点附近就看哪个点的明细 ---------- */
 
@@ -2056,26 +1446,14 @@ function queryCanvasRect(selector) {
 }
 
 async function renderCharts() {
-  const [trendRect, pieRect] = await Promise.all([
-    queryCanvasRect('#trendCanvas'),
-    queryCanvasRect('#pieCanvas')
-  ])
+  turntable.value?.refresh()
+  const trendRect = await queryCanvasRect('#trendCanvas')
 
   if (trendRect && trendRect.width > 0 && trendRect.height > 0) {
     // 顺手记下来给触摸命中用。只用它的 left：横向不会滚动，left 永远准；
     // 纵向位置不参与命中判定，所以不用每次触摸重新量
     trendRectCache = trendRect
     drawTrendCanvas(trendRect)
-  }
-  if (pieRect && pieRect.width > 0 && pieRect.height > 0) {
-    drawPieCanvas(pieRect)
-    // 首次进入：等画布真的量到尺寸再开动画（量不到就根本没画布）。
-    // 只播一次——之后翻月、切主题重绘都是瞬时到位，不再抖
-    if (pieNeedReveal && !pieRevealed) {
-      pieNeedReveal = false
-      pieRevealed = true
-      playPieReveal()
-    }
   }
 }
 
@@ -2144,372 +1522,6 @@ function drawTrendCanvas(rect) {
   canvas.draw()
 }
 
-// 平面饼图：只画扇区 + 一圈白色细分隔线。
-// 原来是「3D 实心饼 + 日晷阴影 + 三十度斜切的椭圆透视」，颜色一降饱和，
-// 底部那圈暗面就显脏。拍平之后靠色相区分扇区，和这套 1px 描边、无毛玻璃的界面一致。
-//
-// 首次进入时扇区逐个展开：pieReveal 是 0→1 的总进度，每个扇区按 index 错开 45ms，
-// 各自用 easeOutBack 冲过头再回落——过冲就是「果冻」，错开就是「扇子打开」。
-const pieReveal = ref(1)
-let pieRevealRaf = 0
-let pieRectCache = null
-let pieNeedReveal = false
-let pieRevealed = false
-
-// 1 → 1.1 → 1：先冲出去再落回，收尾那一下就是弹
-function easeOutBack(t) {
-  const c1 = 1.35
-  const c3 = c1 + 1
-  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2)
-}
-
-function playPieReveal() {
-  if (pieRevealRaf) {
-    cafFn(pieRevealRaf)
-    pieRevealRaf = 0
-  }
-  if (prefersReducedMotion) {
-    pieReveal.value = 1
-    if (pieRectCache) drawPieCanvas(pieRectCache)
-    return
-  }
-  const duration = 780
-  const startedAt = Date.now()
-  pieReveal.value = 0
-  const tick = () => {
-    const progress = Math.min(1, (Date.now() - startedAt) / duration)
-    pieReveal.value = progress
-    if (pieRectCache) drawPieCanvas(pieRectCache)
-    if (progress < 1) {
-      pieRevealRaf = rafFn(tick)
-    } else {
-      pieRevealRaf = 0
-      pieReveal.value = 1
-    }
-  }
-  tick()
-}
-
-// 一块实心圆盘的画法：顶面是压扁的扇形，朝下那半圈有外壁，
-// 两条半径上是「剖面」。**剖面**才是关键——只有顶面 + 一层阴影，
-// 无论怎么调色都只是两张贴纸；有了剖面和侧壁的明暗转折才有体积
-function drawPieCanvas(rect) {
-  const chart = pieChart.value
-  if (!chart.slices.length) return
-  pieRectCache = rect
-  const canvas = uni.createCanvasContext('pieCanvas')
-  const scale = Math.min(rect.width / chart.width, rect.height / chart.height)
-  const cx = chart.cx * (rect.width / chart.width)
-  const cy = chart.cy * (rect.height / chart.height)
-  const radius = chart.radius * scale
-  const ry = radius * PIE_FLATTEN
-  const thickness = chart.depth * scale
-  const reveal = pieReveal.value
-
-  canvas.clearRect(0, 0, rect.width, rect.height)
-
-  // 按「离观察者的远近」排序：sin 大的在下方、离眼睛近，后画才能盖住远处的侧壁
-  const bodies = chart.slices
-    .map((slice, index) => {
-      const delay = index * 0.04
-      const local = Math.max(0, Math.min(1, (reveal - delay) / Math.max(0.001, 1 - delay)))
-      const eased = local <= 0 ? 0 : Math.max(0, easeOutBack(local))
-      const radians = (slice.midAngle * Math.PI) / 180
-      // 选中权重 0..1（弹簧过冲时会 >1）：外移、抬起、放大全都由它驱动，
-      // 整块是同一个动作弹出来的，而不是三个属性各自补间
-      const scaleValue = pieScaleFor(slice.key, slice.selected)
-      const grow01 = (scaleValue - PIE_SCALE_IDLE) / (PIE_SCALE_FOCUS - PIE_SCALE_IDLE)
-      // 只有选中那块沿半径外移。其余各块不能外移——一外移，几条边就不在圆心
-      // 交汇了，锯齿状的缝会散成「摔碎的样子」；原地不动，缝就是个从圆心张开的 V
-      const pop = PIE_POP * grow01 * eased * scale
-      // 离心：转得越快，所有块一起往外让开一点，中间露出缝
-      const spin = pieSpinOut * PIE_SPIN_POP * eased * scale
-      // —— 只有被弹出的那块抬高，其余严格共面 ——
-      // 以前每块按 pieJitter 各有 0~3.5px 的纵向错位（想做出「不是一块整板切的」），
-      // 但这个错位直接体现在外缘上：一圈边缘变成锯齿，读起来就是「边缘不齐」。
-      // 静止状态下非选中块必须严格落在同一个平面上，外缘才是一个干净的圆。
-      const tilt = PIE_LIFT * grow01 * eased * scale
-      // 锯口按屏幕像素算再换算成角度：每块都不一样宽，但被吃掉的比例是同一个量级
-      const kerf = (PIE_KERF_MIN + pieJitter(index, 3) * (PIE_KERF_MAX - PIE_KERF_MIN)) * scale
-      return {
-        slice,
-        eased,
-        // 落在 3 点方向的那块放大、其余整体收小：光靠往外挪 12px 看不出差别，
-        // 大块小块还是一样大，「三点钟放大」就白做了。半径差 1.06 / 0.95
-        // 换算成面积是 25%，一眼就能看出谁是主角。
-        // 用弹簧值而不是直接读 selected：这样被选中的那一下是「弹」出来的
-        r: radius * scaleValue,
-        kerfDeg: (kerf / radius) * (180 / Math.PI),
-        bx: cx + Math.cos(radians) * (pop + spin),
-        by: cy + Math.sin(radians) * (pop + spin) * PIE_FLATTEN - tilt,
-        // 不带外移的位置（离心 spin 保留）：弹出块抽走后腾出的那个槽要按它来填，
-        // 否则圆心附近露出一条白缝，看起来像「缩回时裂了个白口子」
-        bx0: cx + Math.cos(radians) * spin,
-        by0: cy + Math.sin(radians) * spin * PIE_FLATTEN,
-        // 抬升量单独记下来：剖面的上下两段要按它切开画（见下面两处 drawPieCutFace）
-        lift: tilt,
-        nearness: Math.sin(radians)
-      }
-    })
-    .sort((a, b) => a.nearness - b.nearness)
-
-  // 弹出的那块是**抬离圆盘**的，必须压在所有块上面单独最后画。
-  // 只按 nearness 排的话，它 3 点钟位置（sin≈0、属中景）会排在下方近端邻块之前，
-  // 于是自己朝观察者的那面侧壁被邻块盖掉——看起来像被人切了一刀。
-  const drawOrder = [
-    ...bodies.filter((body) => !body.slice.selected),
-    ...bodies.filter((body) => body.slice.selected)
-  ]
-
-  // 每一块的有效角度：两侧各让出一个锯口。每块的锯口宽度都不一样，
-  // 裂缝就宽窄不一——这就是「不均匀」
-  drawOrder.forEach((body) => {
-    // 角度不能跟着 easeOutBack 过冲：多出来的几度会盖住隔壁那块，
-    // 展开到 90% 时整圈会闪一下。过冲只留给外弹和抬起
-    const grow = Math.min(1, body.eased)
-    const sweep = body.slice.sweep * grow
-    // 缝隙上限还要跟自己的角度挂钩：一个 3% 的块只有 10°，两侧各让 5px 就吃掉
-    // 四成，底盘会从缝里漏成一块灰。8% 是「看得出来裂了、又不至于碎掉」的位置
-    const kerfCrack = Math.min(sweep * 0.08, body.kerfDeg * grow)
-    // —— 缝宽按远近插值 ——
-    // crack 是**角度**，弧长 = r × 弧度：同一个角度在半径大的地方更宽，
-    // 而且相邻两块各让一半，实际缝宽是 2×crack。
-    // 远端那半圈外壁背对相机、根本看不到切口，就该让顶面直接相接：
-    // nearness 1（近端）→ 只剩三成缝宽；0（远端）→ -0.2°（略微重叠，不留缝）
-    // 近端也不能留大缝：切开的饼是「贴着的」，不是散开的
-    const nearness01 = Math.max(0, Math.min(1, (body.nearness + 1) / 2))
-    const crack = kerfCrack * 0.35 * nearness01 - 0.2 * (1 - nearness01)
-    // **必须归一化**：pieRotation 是无界累加的，转两圈就是 -720°，a0/a1 会跑到
-    // ±2000°。下面判断「哪半圈能看到侧壁」用的是 max/min 比大小，角度一超界
-    // 就得到负的长度，侧壁整片被跳过——转一圈之后只剩顶面，就是这个原因。
-    // 顶面一直没事，因为 cos/sin 是周期的
-    const rawStart = body.slice.startAngle + crack
-    const start = ((((rawStart + 180) % 360) + 360) % 360) - 180
-    body.sweep = sweep
-    body.crack = crack
-    // 选中那块加厚：占比和金额要贴到它的侧面上，14px 的侧壁塞不下两行字
-    // 厚度一律相同。以前选中块加厚到 1.9 倍，是为了让占比/金额能贴在它的侧面上；
-    // 那些字现在改由右侧卡片承担，这块加厚只剩副作用：弹出块的裙边高出一倍，
-    // 会横着扫过相邻小块的外弧面，看起来像把人家切了一刀
-    body.th = thickness
-    body.a0 = start
-    body.a1 = start + (sweep - crack * 2)
-    body.visible = sweep >= 0.4 && body.a1 - body.a0 >= 0.3
-  })
-
-  // —— 第一遍：壳体 ——
-  // 只画「看得见的侧面」：近端的侧壁 + 近端的剖面。**不画底面**——
-  // 饼是平摊在台面上的，底面永远看不见。之前每块都把底面往下挪一个厚度当厚度，
-  // 12° 的细块被这个下移从两条半径边漏出来，整圈变成一把立起来的刀片
-  //
-  // 先铺一层「接地阴影」：每块按自己的半径和位置往下错 6px 压一层淡黑。
-  // 它跟着每块走，不会像整圆底盘那样对不齐；错位小、颜色淡，
-  // 读起来是接触阴影而不是又一层底面。
-  // **抬起来的块不画**：它离地了，接触阴影只会从它轮廓外缘漏出一圈灰边
-  // （之前左边缘那条灰带就是这么来的），抬升的块该有的是投影不是接触影。
-  drawOrder.forEach((body) => {
-    if (!body.visible || body.lift > 0.2) return
-    const { bx, by, a0, a1 } = body
-    const r = body.r
-    const rY = r * PIE_FLATTEN
-    canvas.beginPath()
-    canvas.moveTo(bx, by + PIE_CONTACT)
-    traceCanvasArc(canvas, bx, by + PIE_CONTACT, r * 1.01, rY * 1.01, a0, a1, false)
-    canvas.closePath()
-    canvas.setFillStyle('rgba(26, 18, 22, 0.11)')
-    canvas.fill()
-  })
-
-  // —— 弹出块抽走后留下的槽（先画，之后被一切盖住）——
-  // 选中块沿半径外移后，圆心附近那一小块扇区就空了，露出卡片白底；
-  // 弹出块缩回去的过程中这个空档会变化，看起来就是「侧面和顶面不同步、出现白色裂缝」。
-  // 真实饼图抽走一块留下的是槽（阴影），所以这里按它原来的位置铺一层同块深色。
-  drawOrder.forEach((body) => {
-    if (!body.visible || !body.slice.selected) return
-    const { slice, a0, a1 } = body
-    // 半径用的是**饼本体**（非选中块的半径），不是弹出来的 1.34R：
-    // 用 1.34R 铺底会伸到饼外面去，看起来就是「多出来一块」
-    const r = radius * PIE_SCALE_IDLE
-    const rY = r * PIE_FLATTEN
-    canvas.beginPath()
-    canvas.moveTo(body.bx0, body.by0)
-    traceCanvasArc(canvas, body.bx0, body.by0, r, rY, a0, a1, false)
-    canvas.closePath()
-    canvas.setFillStyle(shadeHexColor(slice.color, -0.5))
-    canvas.fill()
-  })
-
-  // —— 剖面「盘面以下」那一段（最先画）——
-  // 所有块都要画，不只是选中块：果冻动画里每块半径各自弹簧过冲，
-  // 相邻块会短暂地一大一小，这时非选中块的径向剖面是真的会露出来的。
-  // （以前只画选中块，是因为那时各块半径 0.9R/1.1R 不统一，剖面的外端会冒小尖。）
-  //
-  // 层级：这一段埋在盘体里，现实中看不见，所以必须**最先画**——
-  // 之后画的侧壁、顶面才能把它压住。放进后面任何一遍，它都会盖住邻块已画好的外弧面。
-  // 抬升 0 的块没有「盘面以上」段，整条剖面都在这里画完。
-  drawOrder.forEach((body) => {
-    if (!body.visible) return
-    const { slice, bx, by, a0, a1 } = body
-    const r = body.r
-    const rY = r * PIE_FLATTEN
-    const below = Math.max(0, body.th - body.lift)
-    if (below <= 0.2) return
-    drawPieCutFace(canvas, bx, by, r, rY, below, a0, -1, slice.color, body.lift)
-    drawPieCutFace(canvas, bx, by, r, rY, below, a1, 1, slice.color, body.lift)
-  })
-
-  drawOrder.forEach((body) => {
-    if (!body.visible) return
-    const { slice, bx, by, a0, a1 } = body
-    const r = body.r
-    const rY = r * PIE_FLATTEN
-
-    // 外壁：只有下半圈（sin > 0）朝向观察者，上半圈被自己的顶面挡住。
-    // a0/a1 归一之后可能落在别的 360 区间里（占比 >50% 的块被拖到 9-12 点方向时
-    // 一块能跨过 360），所以三份平移各求一次交集，交集非空就画一段
-    for (let wrap = -1; wrap <= 1; wrap += 1) {
-      // 侧壁严格落在自己顶面的角度里，不往缝里多铺。之前为了「让相邻侧壁接上」
-      // 往两侧各多铺一个锯口，结果顺时针那端会多出一小截露在白色描边外面，
-      // 每块都长一个尖，很难看
-      const wallFrom = Math.max(a0 + wrap * 360, 0.4)
-      const wallTo = Math.min(a1 + wrap * 360, 179.6)
-      if (wallTo - wallFrom <= 0.6) continue
-      canvas.beginPath()
-      traceCanvasArc(canvas, bx, by, r, rY, wallFrom, wallTo, true)
-      traceCanvasArc(canvas, bx, by + body.th, r, rY, wallTo, wallFrom, false)
-      canvas.closePath()
-      // 侧壁：斜向渐变（两个坐标都变）。竖向渐变（x0 === x1）在 App 的原生
-      // canvas 上整片不渲染，这就是之前侧壁只能填纯色、整块看着像纸片的原因。
-      // 上亮下暗才有一条圆柱的受光
-      const wallShade = canvas.createLinearGradient(bx - r * 0.18, by, bx + r * 0.18, by + rY + body.th)
-      wallShade.addColorStop(0, shadeHexColor(slice.color, -0.26))
-      wallShade.addColorStop(0.5, shadeHexColor(slice.color, -0.46))
-      wallShade.addColorStop(1, shadeHexColor(slice.color, -0.66))
-      canvas.setFillStyle(wallShade)
-      canvas.fill()
-    }
-
-    // 剖面按「盘面高度」切成两段，而且两段要分开放：
-    //   盘面以下那段（厚度 − 抬升）埋在盘体里，现实中看不见，必须**最先画**，
-    //     让所有侧壁和顶面把它盖住。之前放在这一遍末尾（选中块排在最后），
-    //     它就把邻块已经画好的外弧面压掉了——「选中块的侧面盖住下一个饼的外侧」。
-    //   盘面以上那段（抬升量）留到最后一遍 —— 它真的悬在邻块上方。
-  })
-
-  // —— 第二遍：所有顶面 ——
-  // 盖在壳体之上。这一遍是整个重写的关键：以前每块画完自己的面就轮到下一块，
-  // 而剖面（圆心到圆周的一条带）的面积是「半径 × 厚度」，和扇区角度无关——
-  // 3% 的细块被两条 88px 长的暗面撑出体积，25% 的大块反而显小。
-  // 分成两遍，压在每个顶面底下的剖面自动被埋掉，只剩裂缝里和抬起来那块露在外面，
-  // 面积于是回到「角度占比」本身
-  drawOrder.forEach((body) => {
-    if (!body.visible) return
-    const { slice, bx, by, a0, a1, eased } = body
-    const r = body.r
-    const rY = r * PIE_FLATTEN
-
-    // 先把**完整扇区**（不缩缝）填成这块的深色，再把内缩的顶面盖上去。
-    // 于是块与块之间的缝里露出的是「切口的深色」，而不是卡片的白底——
-    // 那道白缝的成因就是：顶面两侧各缩了一个 crack，缝里什么都没有，透出背景。
-    // 颜色取同一个色相的深版，缝就成了一条切开的暗线，和真实切开的饼一样。
-    canvas.beginPath()
-    canvas.moveTo(bx, by)
-    traceCanvasArc(canvas, bx, by, r, rY, slice.startAngle, slice.startAngle + slice.sweep * Math.min(1, eased), false)
-    canvas.closePath()
-    // 缝的深浅：远端已经重叠、根本看不见，这里只在近端有缝的地方露出来，
-    // 所以取一个统一的深切口色，不要跟着远近变（跟着变会在过渡带出现一条淡带）
-    canvas.setFillStyle(shadeHexColor(slice.color, -0.45))
-    canvas.fill()
-
-    const topShade = canvas.createLinearGradient(bx - r, by - rY, bx + r, by + rY)
-    topShade.addColorStop(0, shadeHexColor(slice.color, 0.1))
-    topShade.addColorStop(0.5, shadeHexColor(slice.color, 0))
-    topShade.addColorStop(1, shadeHexColor(slice.color, -0.16))
-    canvas.beginPath()
-    canvas.moveTo(bx, by)
-    traceCanvasArc(canvas, bx, by, r, rY, a0, a1, false)
-    canvas.closePath()
-    canvas.setFillStyle(topShade)
-    canvas.fill()
-
-    // 不再描白色边：分隔完全交给上面那条深色缝。
-    // 白描边骑在边界上，一半落在块内、一半落在缝里，缝又被顶面盖掉，
-    // 结果块内部永远留着一条亮线——就是「块自己内部的白色接缝」。
-    // 顶面上不再写字：占比和金额已经贴到侧面上了（见下面那一遍）
-  })
-
-  // —— 最后一遍：**抬得最高的那一块**的剖面「盘面以上」段 ——
-  // 判据不是 selected，而是「当前 lift 最大的那块」：
-  //   · 刚选中：它 lift 最高 → 画，压住邻块顶面 ✓
-  //   · 刚换掉、正在缩回：它 lift 已经在往下掉，比新块低 → 不画，
-  //     回到最底层那一遍被邻块顶面盖住。
-  // 之前用 lift > 0.2 判，两个块在交叉期都满足条件，旧块那条悬空剖面
-  // 就压在新块顶面上——看起来是「上一块浮到下一块表面」。
-  // 抬升量本身是弹簧驱动的，不会瞬跳，所以这个切换点在交叉期只有一块满足，
-  // 归属切换发生在两块的 lift 相等的瞬间，不会看到突兀的跳变。
-  const liftedTop = drawOrder.reduce((best, body) => {
-    if (!body.visible) return best
-    if (!best || body.lift > best.lift) return body
-    return best
-  }, null)
-  if (liftedTop && liftedTop.lift > 0.2) {
-    const { slice, bx, by, a0, a1 } = liftedTop
-    const r = liftedTop.r
-    const rY = r * PIE_FLATTEN
-    // 往下多铺 0.8px：上段和下段是两次独立填充，中间会留下一条抗锯齿亮缝
-    const above = liftedTop.lift + 0.8
-    drawPieCutFace(canvas, bx, by, r, rY, above, a0, -1, slice.color, 0)
-    drawPieCutFace(canvas, bx, by, r, rY, above, a1, 1, slice.color, 0)
-  }
-
-  canvas.draw()
-
-  // 有块的弹簧还没落定（刚换了选中项）就把循环推起来，一帧一帧把它弹回去。
-  // 放在 draw 之后：本轮仍然按当前值画，下一帧才开始变
-  const unsettled = Object.keys(pieScales).some((key) => {
-    const entry = pieScales[key]
-    return Math.abs(entry.target - entry.value) > 0.0006
-  })
-  if (unsettled) startPieScaleLoop()
-}
-
-// 剖面：从圆心到圆周的一条竖带，高度就是厚度。投影之后是个平行四边形。
-// 只在「近端」画。远端（屏幕上半圈）的剖面虽然按法线算是朝向观察者的，
-// 但它被整块饼自己挡住——真实视角下那半圈只看得到顶面。之前不分远近都画，
-// 于是 3% 的细块被两条 88px 长、22px 高的剖面撑成一把立起来的刀片
-function drawPieCutFace(canvas, bx, by, rx, ry, thickness, angle, side, color, offsetY = 0) {
-  const radians = (angle * Math.PI) / 180
-  // 可见性只看**法线是否朝相机**：facing = side × cos(angle)。
-  // 这里曾经还有一道 `sin(angle) < -0.25 → return`（把上半圈的剖面一律跳过），
-  // 那是错的：剖面的投影面积只跟「半径方向的水平分量」有关（∝|cos|），
-  // 上半圈 -60° 的剖面 cos = 0.5、面积明明不小，却被那道门槛砍掉，
-  // 拖动时就会看到「有些块的侧面不渲染」。
-  const facing = side * Math.cos(radians)
-  if (facing < 0.02) return
-  if (thickness <= 0.2) return
-  const top = by + offsetY
-  const rim = piePoint(bx, top, rx, ry, angle)
-  canvas.beginPath()
-  canvas.moveTo(bx, top)
-  canvas.lineTo(rim.x, rim.y)
-  canvas.lineTo(rim.x, rim.y + thickness)
-  canvas.lineTo(bx, top + thickness)
-  canvas.closePath()
-  // 正对观察者的那块亮一档，侧过去的压深，两个面之间才有转折
-  canvas.setFillStyle(shadeHexColor(color, facing > 0.5 ? -0.3 : -0.44))
-  canvas.fill()
-}
-
-function traceCanvasArc(canvas, cx, cy, rx, ry, startAngle, endAngle, move) {
-  const steps = Math.max(4, Math.ceil(Math.abs(endAngle - startAngle) / 6))
-  for (let index = 0; index <= steps; index += 1) {
-    const angle = startAngle + ((endAngle - startAngle) * index) / steps
-    const point = piePoint(cx, cy, rx, ry, angle)
-    if (move && index === 0) canvas.moveTo(point.x, point.y)
-    else canvas.lineTo(point.x, point.y)
-  }
-}
-
 function hexToRgba(color, alpha) {
   const value = String(color || '#8796b0').replace('#', '')
   const normalized = normalizeHexColor(value)
@@ -2518,17 +1530,6 @@ function hexToRgba(color, alpha) {
   const green = (number >> 8) & 255
   const blue = number & 255
   return `rgba(${red}, ${green}, ${blue}, ${alpha})`
-}
-
-function shadeHexColor(color, amount) {
-  const normalized = normalizeHexColor(String(color || '#8796b0').replace('#', ''))
-  const number = Number.parseInt(normalized, 16)
-  const target = amount >= 0 ? 255 : 0
-  const weight = Math.min(1, Math.abs(amount))
-  const red = Math.round(((number >> 16) & 255) + (target - ((number >> 16) & 255)) * weight)
-  const green = Math.round(((number >> 8) & 255) + (target - ((number >> 8) & 255)) * weight)
-  const blue = Math.round((number & 255) + (target - (number & 255)) * weight)
-  return `rgb(${red}, ${green}, ${blue})`
 }
 
 function normalizeHexColor(value) {
@@ -2550,14 +1551,6 @@ function formatDateKey(date) {
 
 function sumBills(list) {
   return round2((list || []).reduce((sum, item) => sum + (item.refunded ? 0 : Number(item.amount || 0)), 0))
-}
-
-function piePoint(cx, cy, rx, ry, angle, scale = 1) {
-  const radians = (angle * Math.PI) / 180
-  return {
-    x: cx + rx * scale * Math.cos(radians),
-    y: cy + ry * scale * Math.sin(radians)
-  }
 }
 
 // 轴刻度取整到十位，别出现 6717 / 444.4 这种不好读的数；小数值保留精度，否则全变 0
@@ -3982,6 +2975,8 @@ button.button-hover {
 .segment-button::after {
   content: '';
   position: absolute;
+  /* 覆盖 uni-button 默认的 200% 宽度，纵向扩展触区时不再横向越界 */
+  width: 100%;
   left: 0;
   right: 0;
   top: 50%;
@@ -4008,24 +3003,13 @@ button.button-hover {
      （遮罩、抽屉、批量栏）和唯一那个摘要面板 */
 }
 
-.trend-chart-wrap,
-.pie-chart-wrap {
+.trend-chart-wrap {
   position: relative;
   width: 100%;
   overflow: visible;
 }
 
-/* 临时探针，验完就删 */
-/* 手势命中层：透明、只盖住圆盘。border-radius 让椭圆外的矩形角落不吃触摸，
-   WebView 的命中测试认这个 */
-.pie-hit {
-  position: absolute;
-  z-index: 2;
-  border-radius: 50%;
-}
-
-.trend-chart-svg,
-.pie-chart-svg {
+.trend-chart-svg {
   position: absolute;
   top: 0;
   right: 0;
@@ -4174,107 +3158,6 @@ button.button-hover {
   white-space: nowrap;
   pointer-events: none;
   transform: translateY(-50%);
-}
-
-.pie-legend-row {
-  position: absolute;
-  /* 左边缘由 JS 按「虚拟圆心 O2 + 角度」算好写进行内 style，这里不设 left/right。
-     分类名长度不一，若改成居中对齐，长名字会顶出画布。
-     46% 是「名字 + 百分比」两样都放得下的上限（40% 时 24rpx 的名字会被截成省略号） */
-  max-width: 46%;
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: var(--sp-2);
-  transform: translateY(-50%);
-  transform-origin: left center;
-  white-space: nowrap;
-  /* 每帧都在改 top/left/transform，这里绝不能给 transition——160ms 的过渡会让
-     整列追不上饼的旋转，看起来像拖着一串残影。只有淡入淡出还是软的 */
-  transition: opacity 140ms ease-out;
-}
-
-/* 右侧卡片区的拖动层：透明，只负责接手势。和饼共享同一套旋转逻辑 */
-.pie-card-zone {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 54%;
-  z-index: 3;
-}
-
-
-/* 卡片里的占比数字：基准也提到 --fs-sm，和分类名同档（原来 xs 明显偏小） */
-.pie-card-meta {
-  color: var(--text-soft);
-  /* 占比数字比分类名小一档：一样大的话「名字 + 数字」会把行撑爆、名字被省略号截掉 */
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-bold);
-  font-variant-numeric: tabular-nums;
-}
-
-/* 转到 3 点方向的那一项：加粗、深色，并且是唯一显示百分比和金额的 */
-.pie-legend-row.is-selected .pie-label-name {
-  color: var(--text-strong);
-  font-weight: var(--fw-heavy);
-  /* 正中那张是当前分类，读数优先级最高：比上下两张放大 18% 一档 */
-  font-size: calc(var(--fs-sm) * 1.18);
-}
-
-/* 选中那张卡里的占比数字也跟着放大，不然名字大了数字还是小的，比例失衡 */
-.pie-legend-row.is-selected .pie-card-meta {
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-bold);
-  color: var(--text);
-}
-
-.pie-legend-dot {
-  flex: 0 0 auto;
-  width: 15rpx;
-  height: 15rpx;
-  border-radius: 50%;
-  box-shadow: inset 0 -3rpx 0 rgba(0, 0, 0, 0.14);
-}
-
-.pie-label-name {
-  /* 别写 flex: 1：那样它会被压到 0 宽、名字直接变成「…」。
-     名字是这一行的主信息，缩也是最后才缩它 */
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text);
-  /* 原来用 --fs-xs（20rpx），只有正中那张放大，上下两张显得很小、断层明显。
-     fs-md（28rpx）在真机上放不下（名字被截断），所以取中间档 fs-sm（24rpx），
-     边缘卡缩到 0.92、正中卡再 ×1.18 */
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-bold);
-  text-overflow: ellipsis;
-  /* 必须显式写：uni-app 的 <text> 自带 white-space，继承不到父容器的 nowrap，
-     导致中文在字与字之间断行（金额一长「约会」就折成两行）。同 .bill-title 的写法 */
-  white-space: nowrap;
-}
-
-/* 卡片化之后不再区分「大块/小块」：那块 10% 的门槛是给旧竖排图例用的，
-   留着会让占比小的分类永远小两档、不加粗（转半天也只有那几个大分类是粗的）。
-   现在所有分类同一字号、同一字重，层级只由位置和卡片缩放决定。 */
-.pie-legend-row.is-minor .pie-legend-dot {
-  opacity: 0.8;
-}
-
-.pie-label-meta {
-  flex: 0 0 auto;
-  color: var(--text-soft);
-  font-size: var(--fs-2xs);
-  font-weight: var(--fw-medium);
-}
-
-.pie-label-amount {
-  flex: 0 0 auto;
-  margin-left: auto;
-  color: var(--text-strong);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-heavy);
 }
 
 .empty-panel {
@@ -4797,6 +3680,11 @@ button.button-hover {
   font-size: var(--fs-lg);
 }
 
+.editor-sheet {
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
+}
+
 .editor-segment {
   margin-bottom: var(--sp-5);
 }
@@ -4887,6 +3775,7 @@ button.button-hover {
 
 .amount-input {
   flex: 1;
+  min-width: 0;
   height: 100%;
   margin-left: var(--sp-3);
   color: var(--text-strong);
@@ -5159,17 +4048,24 @@ button.button-hover {
 }
 
 .config-pill {
-  /* 一排 6 个，横向撑开会串到隔壁那颗，只能抬高度到 88rpx */
+  /* 触区保持整高，底色只包住文字 */
+  display: flex;
+  align-items: center;
   min-height: 88rpx;
-  padding: var(--sp-4) var(--sp-5);
-  border-radius: var(--r-pill);
-  background: var(--surface-soft);
+  background: transparent;
   color: var(--text-soft);
   font-size: var(--fs-sm);
   font-weight: var(--fw-bold);
 }
 
-.config-pill.active {
+.config-pill .pill-label {
+  padding: var(--sp-2) var(--sp-4);
+  line-height: 1.3;
+  border-radius: var(--r-pill);
+  background: var(--surface-soft);
+}
+
+.config-pill.active .pill-label {
   background: var(--accent-soft);
   color: var(--accent-deep);
 }
