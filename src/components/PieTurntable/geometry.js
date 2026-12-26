@@ -1,5 +1,5 @@
 // 坐标和绘制都以同一张 360 × 184 的画布为准。
-export const W = 360, H = 184, CX = 92, CY = 84, FLAT = 0.5, DEPTH = 16
+export const W = 360, H = 184, CX = 77, CY = 84, FLAT = 0.5, DEPTH = 14
 export const mod = (x, n) => ((x % n) + n) % n
 export const wrap = a => mod(a + 180, 360) - 180
 export const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x))

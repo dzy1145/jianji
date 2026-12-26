@@ -10,7 +10,7 @@
 import { readFileSync } from 'node:fs'
 
 const source = readFileSync(new URL('../src/services/ledger.js', import.meta.url), 'utf8')
-const { parseMiniProgramBillText, buildExportText, importBills } = await import(
+const { parseMiniProgramBillText, buildExportText, importBills, listBills, getCategoryStats, CATEGORIES } = await import(
   `data:text/javascript;base64,${Buffer.from(source, 'utf8').toString('base64')}`
 )
 
@@ -203,6 +203,29 @@ const roundTrip = await importBills([
 ])
 check('往返未改动 → 跳过不算更新', [roundTrip.added, roundTrip.updated, roundTrip.skipped], [0, 0, 1])
 check('往返未改动 → 仍是 1 条', store[H5_KEY].length, 1)
+
+// 简记与呆笛小铺的分类改名必须保持历史账单、统计和判重一致。
+check('AI 沿用原分类，不增加分类格', CATEGORIES.map(c => c.name).filter(n => ['医疗', 'AI'].includes(n)), ['AI'])
+store[H5_KEY] = []
+for (const label of ['🏥医疗', '医疗', '🤖AI', 'AI', '🤖 AI', '🏥 医疗']) {
+  for (const sep of [' ', ', ', ' | ']) {
+    const detail = ['2026-09-01 12:30', '呆呆', label, '39.9元', 'AI 订阅🤖'].join(sep)
+    const parsed = parseMiniProgramBillText('【呆笛小铺】2026-09 账单\n── 明细 ──\n' + detail)
+    const bill = parsed.bills[0]
+    check(label + sep + '新旧文本识别', [bill?.category, bill?.categoryName, bill?.categoryEmoji, bill?.note],
+      ['medical', 'AI', '🤖', 'AI 订阅🤖'])
+    const first = !store[H5_KEY].length
+    const result = await importBills(parsed.bills)
+    check(label + sep + '同一笔不重复、不覆盖', [result.added, result.updated, store[H5_KEY].length], [first ? 1 : 0, 0, 1])
+  }
+}
+Object.assign(store[H5_KEY][0], { categoryName: '医疗', categoryEmoji: '🏥' })
+const aiRows = await listBills('2026-09')
+const aiStats = getCategoryStats(aiRows)
+const aiText = buildExportText('2026-09', aiRows, aiStats)
+check('旧数据重新导出只使用 AI', aiText.includes('🤖AI 39.90元') && !/🏥|医疗/.test(aiText), true)
+check('分类统计沿用 AI', aiStats.map(c => [c.name, c.emoji, c.amount]), [['AI', '🤖', 39.9]])
+check('导出重读保持指纹', parseMiniProgramBillText(aiText).bills[0]?.fingerprint, aiRows[0].fingerprint)
 
 /* ---------- 结果 ---------- */
 

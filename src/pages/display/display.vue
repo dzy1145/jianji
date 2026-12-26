@@ -335,7 +335,7 @@
 
 <script setup>
 import { computed, reactive, ref } from 'vue'
-import { onShow } from '@dcloudio/uni-app'
+import { onBackPress, onShow } from '@dcloudio/uni-app'
 import {
   CATEGORIES,
   CATEGORY_MAP,
@@ -604,6 +604,19 @@ onShow(() => {
   today.value = getToday()
   loadData()
 })
+
+// #ifdef APP-PLUS
+onBackPress(({ from }) => {
+  if (from === 'navigateBack') return false
+  if (closingSheet.value || switching.value) return true
+  if (virtualVisible.value) closeVirtualEditor()
+  else if (editingRowKey.value) {
+    editingRowKey.value = ''
+    rowAmountFocused.value = false
+  } else goBack()
+  return true
+})
+// #endif
 
 function persist() {
   saveDisplayState(displayState.value)

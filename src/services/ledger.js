@@ -16,7 +16,7 @@ export const CATEGORIES = [
   { key: 'date', emoji: '💕', name: '约会', color: '#D4738E' },
   { key: 'play', emoji: '🎮', name: '娱乐', color: '#6FB3B0' },
   { key: 'daily', emoji: '🧻', name: '日用', color: '#CDAE59' },
-  { key: 'medical', emoji: '🏥', name: '医疗', color: '#CC7171' },
+  { key: 'medical', emoji: '🤖', name: 'AI', color: '#CC7171' },
   { key: 'other', emoji: '📦', name: '其他', color: '#9AA5B4' }
 ]
 
@@ -29,6 +29,10 @@ export const CATEGORY_MAP = CATEGORIES.concat([INCOME_CATEGORY]).reduce((map, ca
   map[category.key] = category
   return map
 }, {})
+
+// 两端沿用 medical 存储键和指纹。旧名称只参与导入，不能出现在分类列表中。
+const IMPORT_CATEGORIES = [...CATEGORIES, { key: 'medical', name: '医疗', emoji: '🏥' }]
+  .sort((a, b) => b.name.length - a.name.length)
 
 export const DEFAULT_EXPORT_CONFIG = {
   scope: 'month',
@@ -689,10 +693,8 @@ export function parseMiniProgramBillText(text) {
 
     // 分类只在前半段（金额 token 之前）找：否则备注里写了别的分类名就会改判
     const amountIndex = line.indexOf(amountText)
-    const category = CATEGORIES
-      .slice()
-      .sort((a, b) => b.name.length - a.name.length)
-      .find((item) => (amountIndex >= 0 ? line.slice(0, amountIndex) : line).includes(item.name))
+    const prefix = line.slice(0, amountIndex)
+    const category = IMPORT_CATEGORIES.find(item => prefix.includes(item.name))
     const creator = line.match(/(?:^|[\s,，|])(呆呆|笛笛)(?=[\s,，|]|$)/)?.[1] || ''
     const resolved = resolveImportDate(headerDate, headerMonth, fullDate, timeText, line)
     const timestamp = parseLocalTimestamp(resolved.date, resolved.time)
@@ -703,7 +705,7 @@ export function parseMiniProgramBillText(text) {
     else if (timeOnlyMatch?.[1]) note = note.replace(timeOnlyMatch[1], ' ')
     if (creator) note = note.replace(creator, ' ')
     if (category) note = note.replace(category.name, ' ')
-    note = note.replace(categoryValue.emoji, ' ')
+    if (category && prefix.includes(category.emoji)) note = note.replace(category.emoji, ' ')
     note = note.replace(amountText, ' ')
     note = stripImportSeparators(note)
 

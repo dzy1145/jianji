@@ -7,7 +7,8 @@ Android 本地记账应用，使用 uni-app 和 Vue 3。账单保存在手机 SQ
 - 记一笔：金额、分类、备注、日期，可标「私人」（不计入展示账本）
 - 按天分组列账，按月统计总额 / 笔数 / 日均
 - 趋势折线（年 / 月 / 日三种粒度）
-- 分类占比：沿 3D 饼图旋转，或上下拨动右侧分类。点选分类后，扇区会停在三点钟方向
+- 设置里可以切换经典和 3D 饼图。经典图自动平衡左右标签，显示占比、分类和金额。3D 图可以旋转，也可以上下拨动右侧分类
+- 静止长按明细进入多选。单笔删除在编辑栏底部，点删除后立即生效
 - 展示账本中，点日期可直接为当天新增虚拟账单
 - 展示账本：另开一页，把真实账目按比例放大成一份「能拿给别人看」的假账，支持拖动调整、虚拟账单补足
 
@@ -23,7 +24,7 @@ Android 本地记账应用，使用 uni-app 和 Vue 3。账单保存在手机 SQ
 npm i
 npm run dev:app     # 需要 HBuilderX，连真机跑调试基座
 npm run dev:h5      # 浏览器里调 UI
-npm run check       # 自检：对比度 54 项 + 展示账本 92 项 + 导入解析 31 项
+npm run check       # 对比度、展示账本、导入、明细手势、金额键盘和经典饼图
 node scripts/check-pie.mjs  # 转盘几何、触摸命中和惯性
 ```
 
@@ -36,6 +37,7 @@ node scripts/check-pie.mjs  # 转盘几何、触摸命中和惯性
 | `src/pages/index/index.vue` | 真实账本（主页面，最重的一个文件） |
 | `src/pages/display/display.vue` | 展示账本 |
 | `src/components/PieTurntable/` | 转盘交互、几何计算、动画和 Canvas 绘制 |
+| `src/components/ClassicPie/` | 经典饼图角度选择、引线和标签布局 |
 | `src/services/ledger.js` | SQLite / localStorage 读写、统计口径、分类色板 |
 | `src/services/displayLedger.js` | 展示账本的放大算法、虚拟账单 |
 | `src/App.vue` | 全局 token：字阶、间距、圆角、四套主题（樱花 / 薄荷 / 琥 / 夜） |

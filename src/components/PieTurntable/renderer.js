@@ -5,14 +5,19 @@ export function project(data, rotation, springs, spin, reveal) {
   return data.map((slice, i) => {
     const t = clamp((reveal - i * 0.035) / (1 - i * 0.035), 0, 1)
     const grow = 1 - (1 - t) ** 3
-    const focus = clamp(springs[i].value, 0, 1.12)
+    const bounce = 1 + 2.7 * (t - 1) ** 3 + 1.7 * (t - 1) ** 2
+    const focus = clamp(springs[i].value, 0, 1.22)
     const angle = (slice.mid + rotation) * Math.PI / 180
-    const lift = focus * 9 * grow
-    const r = (67 + 25 * focus) * grow
+    const lift = focus * 7 * bounce
     const shift = spin * 5
     const a0 = wrap(slice.start + rotation)
+    const bx = CX + shift * Math.cos(angle)
+    // 只限制实际朝左伸出的部分，保留三点钟方向的弹出空间。
+    const edge = Math.min(180, Math.abs(wrap(slice.mid + rotation)) + slice.sweep / 2)
+    const left = Math.max(0.01, -Math.cos(edge * Math.PI / 180))
+    const r = Math.min((62 + 44 * focus) * bounce, (bx - 1) / left, 193 - bx)
     return { slice, r, lift, th: DEPTH * grow, a0, a1: a0 + slice.sweep * grow,
-      bx: clamp(CX + shift * Math.cos(angle), r, 194 - r),
+      bx,
       by: CY + shift * Math.sin(angle) * FLAT - lift,
       depth: Math.sin(angle) }
   }).filter(b => b.r > 0 && b.a1 > b.a0)
@@ -26,7 +31,7 @@ export function paint(c, rect, bodies) {
   // 抬起时补齐原位置的暗槽，避免两块交替回弹时露出白底。
   for (const b of bodies) {
     if (b.lift < 0.1) continue
-    const r = Math.min(67, b.r)
+    const r = Math.min(62, b.r)
     c.beginPath()
     c.moveTo(b.bx, b.by + b.lift)
     traceCanvasArc(c, b.bx, b.by + b.lift, r, r * FLAT, b.a0, b.a1, false)

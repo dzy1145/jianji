@@ -11,8 +11,8 @@ function settle(m) {
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, a + ' != ' + b)
 near(wrap(-179 - 179), 2)
-near(angleAt(92, 54), -90)
-assert.equal(angleAt(92, 84), null)
+near(angleAt(77, 54), -90)
+assert.equal(angleAt(77, 84), null)
 const samples = [{ value: 0, time: 0 }, { value: 100, time: 25 }]
 near(releaseSpeed(samples, 26, 1.5), 1.5)
 near(releaseSpeed(samples, 106, 1.5), 0)

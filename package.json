@@ -1,6 +1,6 @@
 {
   "name": "jianji-app",
-  "version": "1.4.6",
+  "version": "1.5.2",
   "scripts": {
     "dev:app": "uni -p app",
     "dev:custom": "uni -p",
@@ -36,7 +36,7 @@
     "build:quickapp-webview": "uni build -p quickapp-webview",
     "build:quickapp-webview-huawei": "uni build -p quickapp-webview-huawei",
     "build:quickapp-webview-union": "uni build -p quickapp-webview-union",
-    "check": "node scripts/check-contrast.mjs && node scripts/check-display-ledger.mjs && node scripts/check-import-parse.mjs"
+    "check": "node scripts/check-contrast.mjs && node scripts/check-display-ledger.mjs && node scripts/check-import-parse.mjs && node scripts/check-bill-press.mjs && node scripts/check-amount-input.mjs && node scripts/check-classic-pie.mjs"
   },
   "dependencies": {
     "@dcloudio/uni-app": "3.0.0-5020620260917001",

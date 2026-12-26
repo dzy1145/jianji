@@ -177,8 +177,10 @@
           <text class="section-title">占比</text>
         </view>
 
-        <view v-if="categoryStats.length" class="distribution-panel">
-          <PieTurntable ref="turntable" :stats="categoryStats" />
+        <view v-if="categoryStats.length"
+          class="distribution-panel" :class="{ 'is-classic': pieStyle === 'classic' }">
+          <ClassicPie v-if="pieStyle === 'classic'" ref="pieChart" :stats="categoryStats" />
+          <PieTurntable v-else ref="pieChart" :stats="categoryStats" />
         </view>
 
         <view v-else class="empty-panel">
@@ -208,7 +210,10 @@
               class="bill-item"
               :class="{ selected: isSelected(item.id) }"
               @click="handleBillTap(item)"
-              @longpress="enterSelection(item)"
+              @touchstart="billPress.start($event, item)"
+              @touchmove="billPress.move($event)"
+              @touchend="billPress.end()"
+              @touchcancel="billPress.cancel()"
             >
               <view v-if="selectionMode" class="select-dot" :class="{ active: isSelected(item.id) }">✓</view>
               <view class="bill-icon" :style="{ backgroundColor: `${incomeCategory.color}1f`, color: incomeCategory.color }">
@@ -222,14 +227,6 @@
                 <text class="bill-amount is-income">+{{ item.amount.toFixed(2) }}</text>
                 <text v-if="item.is_private" class="refund-tag">私人</text>
               </view>
-              <button
-                v-if="!selectionMode"
-                class="delete-button"
-                aria-label="删除这笔收入"
-                @click.stop="removeBill(item)"
-              >
-                ×
-              </button>
             </view>
           </view>
 
@@ -245,7 +242,10 @@
               class="bill-item"
               :class="{ selected: isSelected(item.id) }"
               @click="handleBillTap(item)"
-              @longpress="enterSelection(item)"
+              @touchstart="billPress.start($event, item)"
+              @touchmove="billPress.move($event)"
+              @touchend="billPress.end()"
+              @touchcancel="billPress.cancel()"
             >
               <view v-if="selectionMode" class="select-dot" :class="{ active: isSelected(item.id) }">✓</view>
               <view class="bill-icon" :style="{ backgroundColor: `${item.categoryColor}1f`, color: item.categoryColor }">
@@ -262,14 +262,6 @@
                 <text v-if="item.refunded" class="refund-tag">已退款</text>
                 <text v-if="item.is_private" class="refund-tag">私人</text>
               </view>
-              <button
-                v-if="!selectionMode"
-                class="delete-button"
-                aria-label="删除这笔账单"
-                @click.stop="removeBill(item)"
-              >
-                ×
-              </button>
             </view>
           </view>
         </view>
@@ -360,21 +352,26 @@
 
         <view class="form-block">
           <text class="form-label">金额</text>
-          <view class="amount-input-wrap" :class="{ focused: amountFocused, invalid: amountError }">
-            <text class="amount-prefix">¥</text>
-            <input
-              v-model="form.amount"
-              class="amount-input"
-              type="digit"
-              placeholder="0.00"
-              :focus="amountFocused"
-              confirm-type="done"
-              @focus="amountFocused = true"
-              @blur="amountFocused = false"
-              @confirm="submitEditor"
-            />
-          </view>
-          <text v-if="amountError" class="field-error">{{ amountError }}</text>
+          <AmountPad
+            v-model="form.amount"
+            :open="amountPadOpen"
+            :invalid="!amountPadOpen && !!amountError"
+            :disabled="editorBusy || !!closingSheet"
+            @toggle="toggleAmountPad"
+          />
+          <text v-if="!amountPadOpen && amountError" class="field-error">{{ amountError }}</text>
+        </view>
+
+        <view class="form-block">
+          <text class="form-label">备注</text>
+          <input
+            v-model="form.note"
+            class="field-input note-input"
+            @focus="amountPadOpen = false"
+            maxlength="30"
+            :placeholder="form.type === 'income' ? '工资、报销等' : '午饭、奶茶等'"
+            @input="onNoteInput"
+          />
         </view>
 
         <view class="form-row">
@@ -402,25 +399,21 @@
           </view>
         </view>
 
-        <view class="form-block">
-          <text class="form-label">备注</text>
-          <input
-            v-model="form.note"
-            class="field-input note-input"
-            maxlength="30"
-            :placeholder="form.type === 'income' ? '工资、报销等' : '午饭、奶茶等'"
-            @input="onNoteInput"
-          />
-        </view>
-
         <button
           class="primary-button"
           :class="{ disabled: !formValid, 'is-done': saveDone }"
+          :disabled="deleting || !!closingSheet"
           @click="submitEditor"
         >
           <text v-if="saveDone" class="save-check">✓</text>
           {{ saveDone ? '已保存' : editingId ? '保存修改' : form.type === 'income' ? '保存收入' : '保存账单' }}
         </button>
+        <button
+          v-if="editingId"
+          class="editor-delete"
+          :disabled="editorBusy || !!closingSheet"
+          @click="removeBill"
+        >删除账单</button>
       </view>
     </view>
 
@@ -631,20 +624,18 @@
           @touchcancel.stop="sheetDragEnd"
         ></view>
         <view class="sheet-heading">
-          <view>
-            <text class="sheet-title">设置</text>
-            <text class="sheet-sub">主题与数据迁移</text>
-          </view>
+          <text class="sheet-title">设置</text>
           <button class="sheet-close" aria-label="关闭" @click="closeSettings">×</button>
         </view>
 
         <view class="settings-card">
-          <text class="form-label">页面主题</text>
+          <text class="setting-label">主题</text>
           <view class="theme-list">
             <button
               v-for="item in themeOptions"
               :key="item.key"
               class="theme-option"
+              :aria-pressed="theme === item.key"
               :class="{ active: theme === item.key }"
               @click="selectTheme(item.key)"
             >
@@ -654,18 +645,22 @@
           </view>
         </view>
 
-        <view class="settings-card">
-          <text class="form-label">私人账目</text>
-          <view class="refund-toggle">
-            <text class="refund-hint">隐藏私人账目：不显示，也不计入统计</text>
-            <switch :checked="hidePrivate" :color="switchOnColor" @change="selectHidePrivate" />
+        <view class="settings-card setting-line">
+          <text class="setting-label">饼图样式</text>
+          <view class="pie-choice">
+            <button v-for="option in pieOptions" :key="option.key"
+              class="pie-option" :class="{ active: pieStyle === option.key }"
+              :aria-pressed="pieStyle === option.key" @click="selectPieStyle(option.key)">
+              <view class="pie-symbol" :class="{ tilted: option.key === '3d' }" />
+              <text>{{ option.label }}</text>
+            </button>
           </view>
         </view>
 
         <view class="settings-card">
-          <text class="form-label">趋势图显示数量</text>
+          <text class="setting-label">趋势图范围</text>
           <view v-for="item in trendCountLimits" :key="item.key" class="count-row">
-            <text class="count-label">{{ item.label }}</text>
+            <text class="count-label">按{{ item.label }}</text>
             <slider
               class="count-slider"
               :min="item.min"
@@ -682,15 +677,14 @@
           </view>
         </view>
 
+        <view class="settings-card setting-line">
+          <text class="setting-label">隐藏私人账目</text>
+          <switch :checked="hidePrivate" :color="switchOnColor" @change="selectHidePrivate" />
+        </view>
+
         <view class="settings-card">
-          <text class="form-label">版本</text>
           <view class="update-row">
-            <view class="update-text">
-              <text class="update-version">简记 {{ appVersion }}</text>
-              <text class="update-hint">{{
-                updateMessage || '检查更新会访问 GitHub，账目数据不会上传'
-              }}</text>
-            </view>
+            <text class="setting-label">简记 <text class="update-version">{{ appVersion }}</text></text>
             <button
               v-if="updateState === 'available' || updateState === 'error'"
               class="update-button accent"
@@ -715,13 +709,14 @@
               {{ updateState === 'checking' ? '检查中' : '检查更新' }}
             </button>
           </view>
+          <text v-if="updateMessage" class="update-hint">{{ updateMessage }}</text>
           <view v-if="updateState === 'downloading'" class="update-progress">
             <view class="update-progress-fill" :style="{ width: `${downloadPercent}%` }"></view>
           </view>
         </view>
 
         <view class="settings-actions">
-          <button class="secondary-button accent" @click="openExport">导出账单</button>
+          <button class="secondary-button" @click="openExport">导出账单</button>
           <button class="secondary-button" @click="openImport">导入小程序账单</button>
         </view>
       </view>
@@ -785,8 +780,11 @@
 
 <script setup>
 import { computed, nextTick, reactive, ref } from 'vue'
+import ClassicPie from '../../components/ClassicPie/ClassicPie.vue'
 import PieTurntable from '../../components/PieTurntable/PieTurntable.vue'
-import { onReady, onShow } from '@dcloudio/uni-app'
+import { onBackPress, onReady, onResize, onShow, onHide, onPageScroll, onUnload } from '@dcloudio/uni-app'
+import AmountPad from '../../components/AmountPad.vue'
+import { createBillPress } from '../../services/billPress'
 import {
   CATEGORIES,
   DEFAULT_EXPORT_CONFIG,
@@ -905,10 +903,15 @@ const editorVisible = ref(false)
 const exportVisible = ref(false)
 const exporting = ref(false)
 const settingsVisible = ref(false)
+let returnToSettings = false
 const importVisible = ref(false)
 const importText = ref('')
 const importBusy = ref(false)
 const selectionMode = ref(false)
+const billPress = createBillPress(enterSelection)
+onPageScroll(billPress.cancel)
+onHide(billPress.cancel)
+onUnload(billPress.cancel)
 const selectedIds = ref([])
 // 正在切到展示账本：按钮里的图标换成转圈
 const switching = ref(false)
@@ -916,10 +919,12 @@ const loadError = ref(false)
 // 备注是否被用户手动改过。改过之后，切分类 / 切收支类型都不再自动覆盖它
 const noteTouched = ref(false)
 const editingId = ref(null)
-const amountFocused = ref(false)
+const amountPadOpen = ref(false)
 const saving = ref(false)
 // 保存成功的确认态：按钮原地变 ✓ 已保存，停半秒再关抽屉
 const saveDone = ref(false)
+const deleting = ref(false)
+const editorBusy = computed(() => saving.value || saveDone.value || deleting.value)
 const trendRising = ref(false)
 const monthSlide = ref('')
 
@@ -1044,7 +1049,7 @@ const balanceText = computed(() => {
 })
 // 空着不算错（还没开始填），填错就要说明原因，不能只把按钮变灰
 const amountError = computed(() => {
-  const raw = String(form.amount).trim()
+  const raw = String(form.amount).trim().replace(/\.$/, '')
   if (!raw) return ''
   if (!/^\d+(\.\d{1,2})?$/.test(raw)) return '只能填数字，最多两位小数'
   if (Number(raw) <= 0) return '金额要大于 0'
@@ -1055,7 +1060,9 @@ const allSelected = computed(
   () => visibleBills.value.length > 0 && selectedIds.value.length === visibleBills.value.length
 )
 
-const turntable = ref(null)
+const pieChart = ref(null)
+const pieOptions = [{ key: 'classic', label: '经典' }, { key: '3d', label: '3D' }]
+const pieStyle = ref(uni.getStorageSync('jianji_pie_style') === 'classic' ? 'classic' : '3d')
 
 // 只收支出（收入没有具体日期，进不了日期分组）；小计跟统计同口径，私人账目也算进去。
 const groupedBills = computed(() => {
@@ -1335,6 +1342,22 @@ onShow(() => {
   loadData()
 })
 onReady(scheduleChartRender)
+onResize(scheduleChartRender)
+// #ifdef APP-PLUS
+onBackPress(({ from }) => {
+  if (from === 'navigateBack') return false
+  if (closingSheet.value || editorBusy.value || importBusy.value || exporting.value) return true
+  if (datePickerVisible.value) closeDatePicker()
+  else if (editorVisible.value && amountPadOpen.value) amountPadOpen.value = false
+  else if (editorVisible.value) closeEditor()
+  else if (importVisible.value) closeImport()
+  else if (exportVisible.value) closeExport()
+  else if (settingsVisible.value) closeSettings()
+  else if (selectionMode.value) exitSelection()
+  else return false
+  return true
+})
+// #endif
 
 // 启动后静默查一次更新，不挡首屏：等账本和图表都画完再发请求
 setTimeout(() => {
@@ -1342,6 +1365,7 @@ setTimeout(() => {
 }, 3000)
 
 async function loadData() {
+  billPress.cancel()
   try {
     await initLedger()
     allBills.value = await listBills()
@@ -1446,7 +1470,7 @@ function queryCanvasRect(selector) {
 }
 
 async function renderCharts() {
-  turntable.value?.refresh()
+  pieChart.value?.refresh()
   const trendRect = await queryCanvasRect('#trendCanvas')
 
   if (trendRect && trendRect.width > 0 && trendRect.height > 0) {
@@ -1671,11 +1695,13 @@ function finishSheetClose() {
   closeTimer = null
   if (closingSheet.value && sheetRefs[closingSheet.value]) {
     sheetRefs[closingSheet.value].value = false
+    if (returnToSettings && ['import', 'export'].includes(closingSheet.value)) {
+      returnToSettings = false
+      settingsVisible.value = true
+    }
   }
   closingSheet.value = ''
-  // 拖拽关闭走的是 dragDismiss → 这里，不经过 closeEditor，得在这里一并把焦点收回，
-  // 否则 :focus 会一直停在已经销毁的输入框上，键盘停在屏幕里
-  amountFocused.value = false
+  if (!editorVisible.value) amountPadOpen.value = false
   cancelDrag()
 }
 
@@ -1749,7 +1775,7 @@ function cancelDrag() {
 
 function sheetDragStart(name, event) {
   const touch = event.touches && event.touches[0]
-  if (!touch || closingSheet.value || saving.value) return
+  if (!touch || closingSheet.value || editorBusy.value) return
   // 抓住正在回弹的抽屉要能续上：只停弹簧、保住当前位移，并把起点挪到当前位移，
   // 这样跟手是从「现在这个位置」接着走，而不是跳回目标值（apple-design §3）
   if (dragRaf) {
@@ -1927,14 +1953,14 @@ function openCreate() {
   form.refunded = false
   form.is_private = false
   noteTouched.value = false
+  amountPadOpen.value = true
   editorVisible.value = true
-  // 等抽屉滑上来再聚焦，否则键盘会在动画中途弹出来。
-  // 必须带守卫：抽屉关掉后有 220ms 还在 DOM 里（退场动画），这个定时器会晚到，
-  // 把键盘弹在一个正在滑走的弹层上
-  setTimeout(() => {
-    if (!editorVisible.value || closingSheet.value) return
-    amountFocused.value = true
-  }, 120)
+}
+
+function toggleAmountPad() {
+  if (editorBusy.value || closingSheet.value) return
+  if (!amountPadOpen.value) uni.hideKeyboard()
+  amountPadOpen.value = !amountPadOpen.value
 }
 
 function openEdit(item) {
@@ -1949,12 +1975,12 @@ function openEdit(item) {
   form.is_private = item.is_private
   // 编辑既有账目：备注是用户自己的，任何时候都不自动覆盖
   noteTouched.value = true
-  amountFocused.value = false
+  amountPadOpen.value = false
   editorVisible.value = true
 }
 
 function closeEditor() {
-  amountFocused.value = false
+  if (editorBusy.value) return
   closeSheet('editor')
 }
 
@@ -2012,6 +2038,7 @@ function lastDayOf(year, month) {
 }
 
 function openDatePicker() {
+  amountPadOpen.value = false
   if (form.type === 'income') {
     const [year, month] = String(form.month || today.value.slice(0, 7)).split('-').map(Number)
     const yearIndex = dateYearOptions.value.indexOf(year)
@@ -2064,8 +2091,8 @@ function onRefundChange(event) {
 }
 
 async function submitEditor() {
-  if (saving.value || saveDone.value) return
-  const amountText = String(form.amount).trim()
+  if (editorBusy.value || closingSheet.value) return
+  const amountText = String(form.amount).trim().replace(/\.$/, '')
   if (!/^\d+(\.\d{1,2})?$/.test(amountText)) {
     uni.showToast({ title: amountText ? '金额最多两位小数' : '先填写金额', icon: 'none' })
     return
@@ -2121,24 +2148,23 @@ async function submitEditor() {
   await loadData()
 }
 
-function removeBill(item) {
-  uni.showModal({
-    title: '删除账单',
-    content: `确定删除“${item.note || item.categoryName}”吗？`,
-    success: async (result) => {
-      if (!result.confirm) return
-      try {
-        await deleteBill(item.id)
-      } catch (error) {
-        console.error('删除账单失败', error)
-        uni.showToast({ title: '删除失败，请重试', icon: 'none' })
-        return
-      }
-      commitFeedback()
-      await loadData()
-      uni.showToast({ title: '已删除', icon: 'success' })
-    }
-  })
+async function removeBill() {
+  const id = editingId.value
+  if (!id || !editorVisible.value || editorBusy.value || closingSheet.value) return
+  deleting.value = true
+  try {
+    await deleteBill(id)
+  } catch (error) {
+    console.error('删除账单失败', error)
+    uni.showToast({ title: '删除失败，请重试', icon: 'none' })
+    return
+  } finally {
+    deleting.value = false
+  }
+  commitFeedback()
+  closeEditor()
+  await loadData()
+  if (!loadError.value) uni.showToast({ title: '已删除', icon: 'success' })
 }
 
 function toggleSelection() {
@@ -2164,6 +2190,7 @@ function enterSelection(item) {
 }
 
 function handleBillTap(item) {
+  if (billPress.consumeClick(item)) return
   if (selectionMode.value) toggleSelected(item.id)
   else openEdit(item)
 }
@@ -2250,6 +2277,18 @@ function selectHidePrivate(event) {
   loadData()
 }
 
+function selectPieStyle(key) {
+  if (pieStyle.value === key) return
+  pieStyle.value = key
+  scheduleChartRender()
+  try {
+    uni.setStorageSync('jianji_pie_style', key)
+  } catch (error) {
+    console.error('饼图样式保存失败', error)
+    uni.showToast({ title: '样式未保存', icon: 'none' })
+  }
+}
+
 function selectTheme(key) {
   theme.value = key
   uni.setStorageSync('jianji_theme', key)
@@ -2259,6 +2298,7 @@ function selectTheme(key) {
 }
 
 function openExport() {
+  returnToSettings = settingsVisible.value
   settingsVisible.value = false
   exportConfig.scopeMonth = exportConfig.scopeMonth || currentMonth.value
   exportConfig.scopeDate = exportConfig.scopeDate || today.value
@@ -2331,6 +2371,7 @@ async function confirmExport() {
     uni.setClipboardData({
       data: text,
       success: () => {
+        returnToSettings = false
         closeSheet('export')
         uni.showToast({ title: '账单已复制', icon: 'success' })
       },
@@ -2346,6 +2387,7 @@ async function confirmExport() {
 }
 
 function openImport() {
+  returnToSettings = settingsVisible.value
   settingsVisible.value = false
   importText.value = ''
   importVisible.value = true
@@ -2399,6 +2441,7 @@ async function confirmImport() {
     const result = await importBills(parsed.bills)
     currentMonth.value = parsed.month
     await loadData()
+    returnToSettings = false
     importVisible.value = false
     const invalidText = parsed.invalid.length ? `，忽略 ${parsed.invalid.length} 条重复或异常的明细` : ''
     // 更新是「同一时间改动过的账单被覆盖」，为 0 时不显示，免得每次导入都多一句没用的
@@ -2468,9 +2511,7 @@ button.button-hover {
    两类元素不参与：① 纯符号（‹ › ⚙ × ＋ emoji）没有字距可言，加了只会被挤出中心；
    ② 图表里的数值和标签——那几处的间距是量过像素、做过避让的，一动就可能重新叠字。 */
 .page-title,
-.sheet-title,
-.amount-prefix,
-.amount-input {
+.sheet-title {
   letter-spacing: -0.02em;
 }
 
@@ -3003,6 +3044,11 @@ button.button-hover {
      （遮罩、抽屉、批量栏）和唯一那个摘要面板 */
 }
 
+.distribution-panel.is-classic {
+  padding: var(--sp-5) var(--sp-4);
+
+}
+
 .trend-chart-wrap {
   position: relative;
   width: 100%;
@@ -3241,9 +3287,7 @@ button.button-hover {
   display: flex;
   align-items: center;
   min-height: 96rpx;
-  /* 上下从 sp-4 收到 sp-3：一行账单本来就靠图标和文字撑高，
-     16rpx 的上下内距只会让列表变松。右侧留 74rpx 给删除按钮 */
-  padding: var(--sp-3) 74rpx var(--sp-3) var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
   transition: background-color 0.15s ease;
 }
 
@@ -3344,29 +3388,16 @@ button.button-hover {
   font-size: var(--fs-2xs);
 }
 
-.delete-button {
-  position: absolute;
-  right: var(--sp-4);
-  top: 50%;
+.editor-delete {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 42rpx;
-  height: 42rpx;
-  margin-top: -21rpx;
-  border-radius: 50%;
-  background: var(--surface-soft);
-  color: var(--text-soft);
-  font-size: var(--fs-md);
-  transition: transform 120ms ease-out, background-color 120ms ease-out;
-}
-
-/* 删除按钮按下时直接变红：手指一碰就知道「这是会删东西的那颗」，
-   比整行缩放更明确，也不会带动旁边金额 */
-.delete-button.button-hover {
-  background: var(--danger-from);
-  color: var(--on-danger);
-  transform: scale(0.88);
+  min-height: 44px;
+  margin: var(--sp-3) auto 0;
+  padding: 0 var(--sp-5);
+  width: fit-content;
+  color: var(--danger-text);
+  font-size: 14px;
 }
 
 .add-button,
@@ -3752,37 +3783,6 @@ button.button-hover {
   font-weight: var(--fw-bold);
 }
 
-.amount-input-wrap {
-  display: flex;
-  align-items: center;
-  height: 94rpx;
-  padding: 0 var(--sp-5);
-  border-radius: var(--r-md);
-  background: var(--surface-soft);
-  border: 2rpx solid transparent;
-}
-
-.amount-input-wrap.focused {
-  border-color: var(--accent);
-  background: var(--accent-soft-2);
-}
-
-.amount-prefix {
-  color: var(--accent-deep);
-  font-size: var(--fs-xl);
-  font-weight: var(--fw-heavy);
-}
-
-.amount-input {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  margin-left: var(--sp-3);
-  color: var(--text-strong);
-  font-size: var(--fs-2xl);
-  font-weight: var(--fw-heavy);
-}
-
 .field-input,
 .picker-field {
   width: 100%;
@@ -3926,45 +3926,38 @@ button.button-hover {
   gap: var(--sp-4);
 }
 
-.update-text {
-  display: flex;
-  flex-direction: column;
-  gap: 4rpx;
-  min-width: 0;
-  flex: 1;
-}
-
 .update-version {
-  color: var(--text);
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-bold);
+  margin-left: 5px;
+  color: var(--text-soft);
+  font-size: 13px;
+  font-weight: var(--fw-medium);
   font-variant-numeric: tabular-nums;
 }
 
 .update-hint {
+  display: block;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
   color: var(--text-soft);
-  font-size: var(--fs-xs);
-  line-height: 1.4;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .update-button {
   flex-shrink: 0;
-  min-width: 150rpx;
-  height: 64rpx;
-  padding: 0 var(--sp-4);
-  border-radius: var(--r-md);
-  border: 1px solid var(--line);
-  background: var(--surface-soft);
-  color: var(--text);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-medium);
-  line-height: 62rpx;
+  min-width: 84px;
+  padding: 0 12px;
+  border-radius: 20px;
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+  font-size: 13px;
+  font-weight: var(--fw-bold);
+  line-height: 36px;
   text-align: center;
 }
 
 .update-button.accent {
-  border-color: transparent;
-  background: var(--accent);
+  background: var(--btn-from);
   color: var(--on-accent);
 }
 
@@ -4070,24 +4063,79 @@ button.button-hover {
   color: var(--accent-deep);
 }
 
-/* 设置里的分组摊平成带分隔线的区块，不再在抽屉里再套卡片 */
+.settings-sheet {
+  overflow-x: hidden;
+  background: var(--surface-strong);
+}
+.settings-sheet .sheet-heading {
+  align-items: center;
+  margin: 2px 0 4px;
+}
+.settings-sheet .sheet-title { font-size: 21px; }
 .settings-card {
-  padding-bottom: var(--sp-4);
-  border-bottom: 1rpx solid var(--line);
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.setting-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.setting-label {
+  display: block;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: var(--fw-bold);
+  color: var(--text-strong);
+}
+.pie-choice {
+  display: flex;
+  background: var(--surface-soft);
+  border-radius: 14px;
+  padding: 3px;
+}
+.pie-option {
+  min-width: 74px;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  color: var(--text-soft);
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: var(--fw-bold);
+}
+.pie-option.active {
+  background: var(--btn-from);
+  color: var(--on-accent);
+  box-shadow: var(--shadow-xs);
+}
+.pie-symbol {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: conic-gradient(currentColor 0 25%, transparent 25% 29%, currentColor 29% 96%, transparent 96%);
+}
+.pie-symbol.tilted {
+  height: 10px;
+  margin-top: -3px;
+  box-shadow: 0 3px currentColor;
 }
 
 .count-row {
   display: flex;
   align-items: center;
-  gap: var(--sp-3);
-  min-height: 64rpx;
+  gap: 14px;
+  min-height: 42px;
 }
+.setting-label + .count-row { margin-top: 6px; }
 
 .count-label {
   flex: 0 0 auto;
-  width: 2em;
   color: var(--text-soft);
-  font-size: var(--fs-sm);
+  font-size: 13px;
   font-weight: var(--fw-medium);
 }
 
@@ -4101,7 +4149,7 @@ button.button-hover {
   flex: 0 0 auto;
   min-width: 4.2em;
   color: var(--text-strong);
-  font-size: var(--fs-sm);
+  font-size: 13px;
   font-weight: var(--fw-bold);
   text-align: right;
 }
@@ -4110,6 +4158,7 @@ button.button-hover {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--sp-3);
+  margin-top: 12px;
 }
 
 /* 主题选择器就是一行色板：只有色点，没有卡片壳，选中靠色点外圈 */
@@ -4117,15 +4166,15 @@ button.button-hover {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 88rpx;
-  padding: var(--sp-2) 0;
+  min-height: 62px;
+  padding: 4px 0;
   background: transparent;
   border: 0;
   color: var(--text-soft);
-  font-size: var(--fs-xs);
+  font-size: 13px;
   font-weight: var(--fw-medium);
   flex-direction: column;
-  gap: var(--sp-2);
+  gap: 10px;
 }
 
 .theme-option.active {
@@ -4134,8 +4183,8 @@ button.button-hover {
 }
 
 .theme-swatch {
-  width: 48rpx;
-  height: 48rpx;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   box-shadow: inset 0 0 0 2rpx rgba(255, 255, 255, 0.55);
 }
@@ -4148,10 +4197,15 @@ button.button-hover {
 }
 
 .settings-actions {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-4);
-  margin-top: var(--sp-5);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 16px;
+}
+.settings-actions .secondary-button {
+  min-height: 44px;
+  font-size: 13px;
+  color: var(--accent-deep);
 }
 
 .secondary-button {
@@ -4220,10 +4274,6 @@ button.button-hover {
 }
 
 /* 金额非法时的行内提示 */
-.amount-input-wrap.invalid {
-  border-color: var(--danger-text);
-}
-
 .field-error {
   display: block;
   margin-top: var(--sp-2);
@@ -4282,18 +4332,6 @@ button.button-hover {
   left: 50%;
   width: 88rpx;
   height: 88rpx;
-  transform: translate(-50%, -50%);
-}
-
-/* 删除按钮贴着行右缘，88rpx 的命中区会向左探进金额区、上下还多出一截，点金额末尾会误删。
-   收到 72rpx：仍比视觉尺寸大一圈，但不越到隔壁行 */
-.delete-button::after {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 72rpx;
-  height: 72rpx;
   transform: translate(-50%, -50%);
 }
 

@@ -52,7 +52,7 @@ export function createMotion(data, reduced) {
     let moving = false
     m.springs.forEach((s, i) => {
       const target = Number(i === selected)
-      s.v += ((target - s.value) * 165 - 13 * s.v) * dt / 1000
+      s.v += ((target - s.value) * 110 - 9 * s.v) * dt / 1000
       s.value += s.v * dt / 1000
       if (reduced || (Math.abs(s.value - target) < 0.001 && Math.abs(s.v) < 0.02)) {
         s.value = target
