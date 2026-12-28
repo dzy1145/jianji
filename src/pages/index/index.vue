@@ -715,10 +715,22 @@
           </view>
         </view>
 
+        <view class="settings-card setting-line">
+          <view class="action-summary">
+            <text class="setting-label">上次操作</text>
+            <text class="action-detail">{{ actionSummary }}</text>
+            <text v-if="lastAction" class="action-time">{{ actionTime }}</text>
+          </view>
+          <button class="update-button undo-button" :disabled="!lastAction || actionBusy" @click="confirmUndo">撤销</button>
+        </view>
+
         <view class="settings-actions">
           <button class="secondary-button" @click="openExport">导出账单</button>
           <button class="secondary-button" @click="openImport">导入小程序账单</button>
         </view>
+        <button class="clear-month" :disabled="actionBusy || loadError || !bills.length" @click="confirmClearMonth">
+          删除{{ isCurrentMonth ? '本月' : monthTitle }}所有账单
+        </button>
       </view>
     </view>
 
@@ -792,6 +804,9 @@ import {
   buildExportText,
   deleteBill,
   deleteBills,
+  deleteMonthBills,
+  getLastAction,
+  undoLastAction,
   filterVisibleBills,
   getAutoNote,
   getCategoryStats,
@@ -903,6 +918,25 @@ const editorVisible = ref(false)
 const exportVisible = ref(false)
 const exporting = ref(false)
 const settingsVisible = ref(false)
+const actionBusy = ref(false)
+const lastAction = ref(null)
+const actionError = ref(false)
+const actionSummary = computed(() => {
+  if (actionError.value) return '操作记录读取失败'
+  const item = lastAction.value
+  if (!item) return '暂无可撤销的操作'
+  if (item.kind === 'import') {
+    return `导入账单 · 新增 ${item.added} 笔 · 覆盖 ${item.updated} 笔`
+  }
+  const names = { add: '新增账单', edit: '修改账单', delete: '删除账单', month: '清空月份' }
+  return `${names[item.kind]} · ${item.month ? item.month + ' · ' : ''}${item.count} 笔`
+})
+const actionTime = computed(() => {
+  if (!lastAction.value) return ''
+  const date = new Date(lastAction.value.at)
+  const two = n => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`
+})
 let returnToSettings = false
 const importVisible = ref(false)
 const importText = ref('')
@@ -1346,7 +1380,7 @@ onResize(scheduleChartRender)
 // #ifdef APP-PLUS
 onBackPress(({ from }) => {
   if (from === 'navigateBack') return false
-  if (closingSheet.value || editorBusy.value || importBusy.value || exporting.value) return true
+  if (closingSheet.value || editorBusy.value || importBusy.value || exporting.value || actionBusy.value) return true
   if (datePickerVisible.value) closeDatePicker()
   else if (editorVisible.value && amountPadOpen.value) amountPadOpen.value = false
   else if (editorVisible.value) closeEditor()
@@ -2234,8 +2268,64 @@ function deleteSelected() {
   })
 }
 
+async function refreshAction() {
+  lastAction.value = null
+  actionError.value = false
+  try {
+    lastAction.value = await getLastAction()
+  } catch {
+    actionError.value = true
+  }
+}
+
 function openSettings() {
   settingsVisible.value = true
+  refreshAction()
+}
+
+async function confirmLedgerAction(options, apply, message) {
+  if (actionBusy.value) return
+  actionBusy.value = true
+  try {
+    const confirmed = await new Promise((resolve, reject) => {
+      uni.showModal({ ...options, success: result => resolve(result.confirm), fail: reject })
+    })
+    if (!confirmed) return
+    await apply()
+    commitFeedback()
+    await loadData()
+    await refreshAction()
+    if (!loadError.value) uni.showToast({ title: message, icon: 'success' })
+  } catch (error) {
+    console.error('账本操作失败', error)
+    await loadData()
+    await refreshAction()
+    uni.showToast({ title: '操作失败，请核对账本后重试', icon: 'none' })
+  } finally {
+    actionBusy.value = false
+  }
+}
+
+function confirmUndo() {
+  const item = lastAction.value
+  if (!item) return
+  const content = item.kind === 'import'
+    ? `将移除新增的 ${item.added} 笔账单，恢复被覆盖的 ${item.updated} 笔账单。`
+    : `${actionSummary.value}。将恢复到操作前的状态。`
+  confirmLedgerAction({ title: '撤销上次操作？', content, confirmText: '撤销' },
+    () => undoLastAction(item.token), '已撤销')
+}
+
+function confirmClearMonth() {
+  if (!bills.value.length || loadError.value) return
+  const month = currentMonth.value
+  const ids = bills.value.map(row => row.id)
+  confirmLedgerAction({
+    title: `删除${monthTitle.value}所有账单？`,
+    content: `将删除该月全部 ${ids.length} 笔收支，含退款和私人账单。此次删除会替换上一次撤销记录。`,
+    confirmText: '删除',
+    confirmColor: '#d3202b'
+  }, () => deleteMonthBills(month, ids), '已删除')
 }
 
 function openDisplayLedger() {
@@ -4194,6 +4284,30 @@ button.button-hover {
     inset 0 0 0 2rpx rgba(255, 255, 255, 0.55),
     0 0 0 3rpx var(--surface-strong),
     0 0 0 6rpx var(--accent);
+}
+
+.action-summary { flex: 1; min-width: 0; }
+.action-detail, .action-time {
+  display: block;
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text);
+}
+.action-time { color: var(--text-soft); font-size: 12px; }
+.clear-month {
+  width: 100%;
+  margin-top: 10px;
+  background: transparent;
+  color: var(--danger-text);
+  font-size: 14px;
+  font-weight: var(--fw-medium);
+  line-height: 46px;
+}
+.clear-month[disabled], .undo-button[disabled] {
+  background: transparent;
+  color: var(--text-soft);
+  opacity: .65;
 }
 
 .settings-actions {

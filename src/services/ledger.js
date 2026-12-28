@@ -130,20 +130,23 @@ function selectSql(sql) {
   })
 }
 
-function readH5Bills() {
-  // H5 生产构建按 API 名称收集依赖，必须直接引用 uni 的存储方法。
+function webState() {
   const value = uni.getStorageSync(H5_STORAGE_KEY)
-  if (!Array.isArray(value)) return []
-  return value.map((item) => {
+  if (Array.isArray(value)) return { bills: value }
+  if (!value) return { bills: [] }
+  if (!Array.isArray(value.bills)) throw new Error('账本格式无效')
+  return value
+}
+
+function readH5Bills() {
+  return webState().bills.map((item) => {
     const bill = normalizeBill(item)
     if (!bill.fingerprint) bill.fingerprint = createFingerprint(bill)
     return bill
   })
 }
 
-function writeH5Bills(list) {
-  uni.setStorageSync(H5_STORAGE_KEY, list)
-}
+
 
 function normalizeBill(item) {
   const category = CATEGORY_MAP[item.category] || CATEGORY_MAP.other
@@ -213,12 +216,7 @@ export function initLedger() {
       await waitForAppRuntime()
     }
 
-    if (!isAppRuntime()) {
-      if (!Array.isArray(uni.getStorageSync(H5_STORAGE_KEY))) {
-        writeH5Bills([])
-      }
-      return
-    }
+    if (!isAppRuntime()) return
 
     await openSqlite()
     await executeSql(`
@@ -253,6 +251,8 @@ export function initLedger() {
     } catch (error) {
       // Existing databases already have the column.
     }
+    await executeSql('CREATE TABLE IF NOT EXISTS ledger_undo (detail TEXT NOT NULL)')
+    await executeSql('CREATE TABLE IF NOT EXISTS ledger_before AS SELECT * FROM bills WHERE 0')
     // 索引先建、再补指纹：补的时候由索引来挡重复，重复的行撞了就被下面的 catch 接住
     await executeSql('CREATE UNIQUE INDEX IF NOT EXISTS idx_bills_fingerprint ON bills(fingerprint) WHERE fingerprint IS NOT NULL')
     const missing = await selectSql("SELECT * FROM bills WHERE fingerprint IS NULL OR fingerprint = ''")
@@ -274,8 +274,114 @@ export function initLedger() {
   return databaseReady
 }
 
-export async function listBills(month) {
-  await initLedger()
+let queue = Promise.resolve()
+
+function queued(action) {
+  const task = queue.then(initLedger).then(action)
+  queue = task.catch(() => {})
+  return task
+}
+
+function transaction(operation) {
+  return new Promise((resolve, reject) => {
+    plus.sqlite.transaction({ name: DB_NAME, operation, success: resolve, fail: reject })
+  })
+}
+
+async function atomic(action) {
+  if (!isAppRuntime()) return (await action()).value
+  await transaction('begin')
+  try {
+    const { value, unchanged } = await action()
+    await transaction(unchanged ? 'rollback' : 'commit')
+    return value
+  } catch (error) {
+    await transaction('rollback')
+    throw error
+  }
+}
+
+const columns = 'id, amount, category, note, date, month, timestamp, refunded, is_private, type, fingerprint'
+
+async function lastAction() {
+  if (!isAppRuntime()) return webState().detail || null
+  const [row] = await selectSql('SELECT detail FROM ledger_undo LIMIT 1')
+  return row ? JSON.parse(row.detail) : null
+}
+
+export function getLastAction() {
+  return queued(lastAction)
+}
+
+// 单笔和删除只复制受影响行。导入可能跨月覆盖，直接在库内备份，不经 JS 传输。
+function change(kind, where, run, month = '') {
+  return queued(() => atomic(async () => {
+    const native = isAppRuntime()
+    const before = native ? null : readH5Bills()
+    const web = native ? null : { bills: before.slice() }
+    let saved
+    if (native) {
+      await executeSql('DELETE FROM ledger_before')
+      await executeSql(`INSERT INTO ledger_before (${columns}) SELECT ${columns} FROM bills WHERE ${where}`)
+      saved = Number((await selectSql('SELECT COUNT(*) AS n FROM ledger_before'))[0].n)
+    }
+    const result = await run(web)
+    let count
+    if (kind === 'import') count = result.added + result.updated
+    else if (kind === 'add') count = 1
+    else if (kind === 'edit') {
+      count = native
+        ? Number((await selectSql(`SELECT COUNT(*) AS n FROM (SELECT ${columns} FROM ledger_before EXCEPT SELECT ${columns} FROM bills WHERE ${where})`))[0].n)
+        : Number(JSON.stringify(before) !== JSON.stringify(web.bills))
+    } else count = native ? saved : before.length - web.bills.length
+    const value = kind === 'delete' || kind === 'month' ? count : result
+    // 重复导入、未作修改或删除不存在的记录，都保留上一次有效操作。
+    if (!count) return { value, unchanged: true }
+    const at = Date.now()
+    const detail = { kind, month, count, at, token: `${at}-${Math.random()}` }
+    if (kind === 'import') Object.assign(detail, result)
+    if (kind === 'add') detail.id = result
+    if (native) {
+      detail.saved = saved
+      await executeSql('DELETE FROM ledger_undo')
+      await executeSql(`INSERT INTO ledger_undo (detail) VALUES (${toSql(JSON.stringify(detail))})`)
+    } else {
+      uni.setStorageSync(H5_STORAGE_KEY, { bills: web.bills, before, detail })
+    }
+    return { value }
+  }))
+}
+
+export function undoLastAction(token) {
+  return queued(() => atomic(async () => {
+    const detail = await lastAction()
+    if (!detail || detail.token !== token) throw new Error('操作记录已变更')
+    if (!isAppRuntime()) {
+      const { before } = webState()
+      if (!Array.isArray(before)) throw new Error('撤销记录不完整')
+      uni.setStorageSync(H5_STORAGE_KEY, { bills: before })
+      return {}
+    }
+    const [backup] = await selectSql('SELECT COUNT(*) AS n FROM ledger_before')
+    if (Number(backup.n) !== detail.saved) throw new Error('撤销记录不完整')
+    if (detail.kind === 'import') {
+      const [current] = await selectSql('SELECT COUNT(*) AS n FROM bills')
+      if (Number(current.n) !== detail.saved + detail.added) throw new Error('账本已变化')
+      await executeSql('DELETE FROM bills')
+    } else if (detail.kind === 'add') await executeSql(`DELETE FROM bills WHERE id = ${Number(detail.id)}`)
+    else if (detail.kind === 'edit') await executeSql('DELETE FROM bills WHERE id IN (SELECT id FROM ledger_before)')
+    await executeSql(`INSERT INTO bills (${columns}) SELECT ${columns} FROM ledger_before`)
+    await executeSql('DELETE FROM ledger_before')
+    await executeSql('DELETE FROM ledger_undo')
+    return {}
+  }))
+}
+
+export function listBills(month) {
+  return queued(() => readBills(month))
+}
+
+async function readBills(month) {
 
   if (!isAppRuntime()) {
     return readH5Bills()
@@ -288,8 +394,11 @@ export async function listBills(month) {
   return rows.map(normalizeBill)
 }
 
-export async function addBill(payload) {
-  await initLedger()
+export function addBill(payload) {
+  return change('add', '0', web => addNow(payload, web), payload.month || payload.date?.slice(0, 7))
+}
+
+async function addNow(payload, web) {
   const bill = normalizeBill({
     ...payload,
     id: 0,
@@ -298,10 +407,10 @@ export async function addBill(payload) {
   })
 
   if (!isAppRuntime()) {
-    const list = readH5Bills()
+    const list = web.bills
     const id = nextH5Id(list)
     const next = [{ ...bill, id }, ...list]
-    writeH5Bills(next)
+    web.bills = next
     return id
   }
 
@@ -324,8 +433,11 @@ export async function addBill(payload) {
   return Number(rows[0]?.id || 0)
 }
 
-export async function updateBill(id, payload) {
-  await initLedger()
+export function updateBill(id, payload) {
+  return change('edit', `id = ${Number(id)}`, web => updateNow(id, payload, web), payload.month || payload.date?.slice(0, 7))
+}
+
+async function updateNow(id, payload, web) {
   const bill = normalizeBill({
     ...payload,
     id,
@@ -334,11 +446,10 @@ export async function updateBill(id, payload) {
   })
 
   if (!isAppRuntime()) {
-    const list = readH5Bills()
+    const list = web.bills
     const index = list.findIndex((item) => item.id === Number(id))
     if (index >= 0) {
       list[index] = bill
-      writeH5Bills(list)
     }
     return
   }
@@ -359,32 +470,30 @@ export async function updateBill(id, payload) {
   `)
 }
 
-export async function deleteBill(id) {
-  await initLedger()
-
-  if (!isAppRuntime()) {
-    writeH5Bills(readH5Bills().filter((item) => item.id !== Number(id)))
-    return
-  }
-
-  await executeSql(`DELETE FROM bills WHERE id = ${Number(id)}`)
+export function deleteBill(id) {
+  return deleteBills([id])
 }
 
 export async function deleteBills(ids) {
-  await initLedger()
-  const idList = (ids || []).map(Number).filter((id) => Number.isFinite(id))
-  if (!idList.length) return 0
+  const selected = new Set((ids || []).map(Number).filter(Number.isSafeInteger))
+  if (!selected.size) return 0
+  const where = `id IN (${[...selected].join(',')})`
+  return change('delete', where, async web => {
+    if (web) web.bills = web.bills.filter(row => !selected.has(row.id))
+    else await executeSql(`DELETE FROM bills WHERE ${where}`)
+  })
+}
 
-  if (!isAppRuntime()) {
-    const selected = new Set(idList)
-    const existing = readH5Bills()
-    const next = existing.filter((item) => !selected.has(item.id))
-    writeH5Bills(next)
-    return existing.length - next.length
-  }
-
-  await executeSql(`DELETE FROM bills WHERE id IN (${idList.join(',')})`)
-  return idList.length
+export async function deleteMonthBills(month, expectedIds) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || !expectedIds?.length) throw new Error('月份或账单无效')
+  const where = `month = ${toSql(month)}`
+  return change('month', where, async web => {
+    const rows = web ? web.bills.filter(row => row.month === month) : await selectSql('SELECT id FROM ledger_before')
+    const expected = new Set(expectedIds.map(Number))
+    if (rows.length !== expected.size || rows.some(row => !expected.has(Number(row.id)))) throw new Error('账单已变化')
+    if (web) web.bills = web.bills.filter(row => row.month !== month)
+    else await executeSql(`DELETE FROM bills WHERE ${where}`)
+  }, month)
 }
 
 export function getCategoryStats(list) {
@@ -457,8 +566,11 @@ function approximateDupSql(bill) {
   return `SELECT id FROM bills WHERE ${conditions.join(' AND ')} LIMIT 1`
 }
 
-export async function importBills(list) {
-  await initLedger()
+export function importBills(list) {
+  return change('import', '1', web => importNow(list, web))
+}
+
+async function importNow(list, web) {
   const pending = (list || [])
     .map((item) => {
       const normalized = normalizeBill(item)
@@ -478,7 +590,7 @@ export async function importBills(list) {
   let updated = 0
 
   if (!isAppRuntime()) {
-    const existing = readH5Bills()
+    const existing = web.bills
     const fingerprints = new Set(existing.map((item) => item.fingerprint).filter(Boolean))
     const approximate = new Set(existing.map(approximateKey))
     // 分钟桶 → 已有账单在 next 里的下标，用于「同一笔账单改了内容 → 覆盖」
@@ -538,7 +650,7 @@ export async function importBills(list) {
       added += 1
     })
 
-    writeH5Bills(imported.concat(next))
+    web.bills = imported.concat(next)
     return { added, skipped, updated }
   }
 
@@ -579,14 +691,14 @@ export async function importBills(list) {
           `)
           updated += 1
         } catch (error) {
-          // 新指纹撞了别的行（唯一索引）：宁可跳过，也不动已有数据
+          if (!/UNIQUE constraint failed: bills\.fingerprint/i.test(error?.message || '')) throw error
           skipped += 1
         }
         continue
       }
     }
     await executeSql(`
-      INSERT OR IGNORE INTO bills (amount, category, note, date, month, timestamp, refunded, fingerprint)
+      INSERT INTO bills (amount, category, note, date, month, timestamp, refunded, fingerprint)
       VALUES (
         ${toSql(bill.amount)},
         ${toSql(bill.category)},

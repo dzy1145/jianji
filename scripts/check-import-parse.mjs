@@ -148,6 +148,7 @@ globalThis.uni = {
   getSystemInfoSync: () => ({ platform: 'web' })
 }
 const H5_KEY = 'jianji_bills_v1'
+const storedRows = () => store[H5_KEY].bills ?? store[H5_KEY]
 const makeBill = (overrides) => ({
   amount: 15,
   category: 'food',
@@ -166,9 +167,9 @@ check('首次导入 → 新增 1 条', [firstImport.added, firstImport.updated, 
 // 同一分钟、只改分类：应覆盖成新分类，而不是多出一条
 const recategorized = await importBills([makeBill({ category: 'date' })])
 check('改分类重导 → 覆盖 1 条', [recategorized.added, recategorized.updated, recategorized.skipped], [0, 1, 0])
-check('改分类重导 → 仍是 1 条', store[H5_KEY].length, 1)
-check('改分类重导 → 分类生效', store[H5_KEY][0].category, 'date')
-check('改分类重导 → 备注保留', store[H5_KEY][0].note, '午饭')
+check('改分类重导 → 仍是 1 条', storedRows().length, 1)
+check('改分类重导 → 分类生效', storedRows()[0].category, 'date')
+check('改分类重导 → 备注保留', storedRows()[0].note, '午饭')
 
 // 内容一字不差再导一次：跳过
 const identical = await importBills([makeBill({ category: 'date' })])
@@ -181,7 +182,7 @@ const twoInMinute = await importBills([
   makeBill({ amount: 10, category: 'food', note: '', date: '2026-09-02', timestamp: sameMinute }),
   makeBill({ amount: 20, category: 'drink', note: '', date: '2026-09-02', timestamp: sameMinute })
 ])
-check('源同分钟两笔 → 新增 2 条', [twoInMinute.added, twoInMinute.updated, store[H5_KEY].length], [2, 0, 2])
+check('源同分钟两笔 → 新增 2 条', [twoInMinute.added, twoInMinute.updated, storedRows().length], [2, 0, 2])
 
 // 库里同一分钟已有多条（历史遗留）：不硬并，退回按字段判重后新增
 store[H5_KEY] = [
@@ -191,7 +192,7 @@ store[H5_KEY] = [
 const ambiguous = await importBills([
   makeBill({ amount: 30, category: 'play', note: '', date: '2026-09-03', timestamp: new Date(2026, 8, 3, 9, 0, 30).getTime() })
 ])
-check('库里同分钟多条 → 不硬并', [ambiguous.added, ambiguous.updated, store[H5_KEY].length], [1, 0, 3])
+check('库里同分钟多条 → 不硬并', [ambiguous.added, ambiguous.updated, storedRows().length], [1, 0, 3])
 
 // 导出往返会丢秒/毫秒：内容一字未改的重导必须是「跳过」，不能算成「更新」。
 // 旧写法把「按分钟覆盖」放在「近似判重」之前，会把这笔当成改过内容而覆盖（updated=1）
@@ -202,7 +203,7 @@ const roundTrip = await importBills([
   makeBill({ timestamp: new Date(2026, 8, 1, 12, 30, 0).getTime() })
 ])
 check('往返未改动 → 跳过不算更新', [roundTrip.added, roundTrip.updated, roundTrip.skipped], [0, 0, 1])
-check('往返未改动 → 仍是 1 条', store[H5_KEY].length, 1)
+check('往返未改动 → 仍是 1 条', storedRows().length, 1)
 
 // 简记与呆笛小铺的分类改名必须保持历史账单、统计和判重一致。
 check('AI 沿用原分类，不增加分类格', CATEGORIES.map(c => c.name).filter(n => ['医疗', 'AI'].includes(n)), ['AI'])
@@ -214,12 +215,12 @@ for (const label of ['🏥医疗', '医疗', '🤖AI', 'AI', '🤖 AI', '🏥 �
     const bill = parsed.bills[0]
     check(label + sep + '新旧文本识别', [bill?.category, bill?.categoryName, bill?.categoryEmoji, bill?.note],
       ['medical', 'AI', '🤖', 'AI 订阅🤖'])
-    const first = !store[H5_KEY].length
+    const first = !storedRows().length
     const result = await importBills(parsed.bills)
-    check(label + sep + '同一笔不重复、不覆盖', [result.added, result.updated, store[H5_KEY].length], [first ? 1 : 0, 0, 1])
+    check(label + sep + '同一笔不重复、不覆盖', [result.added, result.updated, storedRows().length], [first ? 1 : 0, 0, 1])
   }
 }
-Object.assign(store[H5_KEY][0], { categoryName: '医疗', categoryEmoji: '🏥' })
+Object.assign(storedRows()[0], { categoryName: '医疗', categoryEmoji: '🏥' })
 const aiRows = await listBills('2026-09')
 const aiStats = getCategoryStats(aiRows)
 const aiText = buildExportText('2026-09', aiRows, aiStats)
